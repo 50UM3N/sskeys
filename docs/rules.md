@@ -5,3 +5,6 @@
 - Verify formatting with `gofmt -l .`, then run `go mod verify`, `go vet ./...` and `go test ./...`. The last command builds packages when there are no Go test files.
 - Exercise local commands in a temporary user profile. Check a generated identity with `ssh-keygen -lf` and the generated config with `ssh -F PATH -G ALIAS`. Use synthetic profiles for VPN parsing. The release workflow also exercises create, list, show, sync and archive on native runners.
 - Keep asset names aligned between `run.sh`, `run.ps1` and the release workflow. A changed repository name requires updating the launchers, Go module imports, update checker and README together.
+- Keep `status` read-only and the automatic WireGuard probe noninteractive. Verify narrow terminals, redirected output and `NO_COLOR=1` after changing menu rendering.
+- Verify `sskeys export ALIAS` on both purposes. Standard output must contain exactly one public JSON object on success and no record on failure. A changed fingerprint, archived alias or private file in place of a public file must fail safely.
+- Round-trip `backup` and `restore` in separate temporary profiles. Compare public fingerprints, exercise damaged files and incorrect passphrases, and check alias conflicts and file preservation. Keep the [signed field order](design.md#encrypted-recovery-file) stable across producers and consumers.

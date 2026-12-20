@@ -72,45 +72,68 @@ func (db inventory) find(alias string) int {
 	return -1
 }
 
-// hosts also validates the inventory on read, before it can influence paths,
-// SSH directives or Git commands.
-func (db inventory) hosts(dir string) ([]sshconfig.Host, error) {
+// validate checks local records before they can influence paths, exports or
+// commands. An active alias must identify exactly one key, ignoring case.
+func (db inventory) validate(dir string) error {
 	if db.Schema != 1 || db.Keys == nil {
-		return nil, errors.New("unsupported or incomplete keys.json")
+		return errors.New("unsupported or incomplete keys.json")
 	}
-	seen := make(map[string]bool)
-	var hosts []sshconfig.Host
+	files := make(map[string]bool)
+	aliases := make(map[string]bool)
 	for _, k := range db.Keys {
-		h := k.host(dir)
-		if err := sshconfig.Validate(h); err != nil {
-			return nil, err
+		if !keyName.MatchString(k.File) || files[k.File] || k.Created.IsZero() || !validFingerprint.MatchString(k.Fingerprint) {
+			return errors.New("invalid key record in keys.json")
 		}
-		if !keyName.MatchString(k.File) || seen[k.File] || k.Created.IsZero() || !validFingerprint.MatchString(k.Fingerprint) {
-			return nil, errors.New("invalid key record in keys.json")
-		}
-		seen[k.File] = true
-		switch k.Purpose {
-		case "github":
-			name, err := parseRepo(k.Repo)
-			if err != nil || name != k.Repo || k.Host != "github.com" || k.Port != 22 || k.User != "git" || k.Jump != "" {
-				return nil, errors.New("invalid GitHub record in keys.json")
-			}
-		case "server":
-			if k.Repo != "" || k.Write {
-				return nil, errors.New("invalid server record in keys.json")
-			}
-		default:
-			return nil, errors.New("unsupported key purpose in keys.json")
+		files[k.File] = true
+		if err := k.validateTarget(dir); err != nil {
+			return err
 		}
 		if !k.Archived {
-			hosts = append(hosts, h)
+			id := strings.ToLower(k.Alias)
+			if aliases[id] {
+				return errors.New("duplicate active SSH alias in keys.json")
+			}
+			aliases[id] = true
 		}
 	}
-	return hosts, nil
+	return nil
+}
+
+// validateTarget applies the same destination rules to local and restored keys.
+func (k record) validateTarget(dir string) error {
+	if err := sshconfig.Validate(k.host(dir)); err != nil {
+		return err
+	}
+	switch k.Purpose {
+	case "github":
+		name, err := parseRepo(k.Repo)
+		if err != nil || name != k.Repo || k.Host != "github.com" || k.Port != 22 || k.User != "git" || k.Jump != "" {
+			return errors.New("invalid GitHub key settings")
+		}
+	case "server":
+		if k.Repo != "" || k.Write {
+			return errors.New("invalid server key settings")
+		}
+	default:
+		return errors.New("unsupported key purpose")
+	}
+	return nil
+}
+
+// hosts projects validated active records into OpenSSH config order.
+func (db inventory) hosts(dir string) []sshconfig.Host {
+	var hosts []sshconfig.Host
+	for _, k := range db.Keys {
+		if !k.Archived {
+			hosts = append(hosts, k.host(dir))
+		}
+	}
+	return hosts
 }
 
 var validFingerprint = regexp.MustCompile("^SHA256:[A-Za-z0-9+/]{43}$")
 
+// load never creates local files. A missing inventory is an empty list.
 func (a *app) load() (inventory, error) {
 	data, err := private.Read(filepath.Join(a.dir, "keys.json"))
 	if os.IsNotExist(err) {
@@ -123,15 +146,13 @@ func (a *app) load() (inventory, error) {
 	if err := json.Unmarshal(data, &db); err != nil {
 		return db, fmt.Errorf("invalid keys.json: %w", err)
 	}
-	_, err = db.hosts(a.dir)
-	return db, err
+	return db, db.validate(a.dir)
 }
 
 // commit stages metadata before rendering the managed SSH block. If OpenSSH
 // config cannot be replaced, restore the old inventory under the same lock.
 func (a *app) commit(db inventory) error {
-	hosts, err := db.hosts(a.dir)
-	if err != nil {
+	if err := db.validate(a.dir); err != nil {
 		return err
 	}
 	path := filepath.Join(a.dir, "keys.json")
@@ -146,7 +167,7 @@ func (a *app) commit(db inventory) error {
 	if err = private.Write(path, append(data, '\n')); err != nil {
 		return err
 	}
-	if err = sshconfig.Apply(filepath.Join(a.home, ".ssh"), hosts); err != nil {
+	if err = sshconfig.Apply(filepath.Join(a.home, ".ssh"), db.hosts(a.dir)); err != nil {
 		var rollback error
 		if old == nil {
 			rollback = os.Remove(path)
@@ -158,22 +179,39 @@ func (a *app) commit(db inventory) error {
 	return nil
 }
 
+// create generates an independent identity for a new alias.
 func (a *app) create(db inventory, k record, passphrase []byte) (record, error) {
-	if db.find(k.Alias) != -1 {
-		return k, errors.New("alias already in use")
-	}
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return k, err
 	}
 	defer clear(key)
+	return a.saveKey(db, k, key, passphrase)
+}
+
+// saveKey reserves both files for creation or restore. If writing the
+// inventory or SSH config fails, remove only the files this call created.
+func (a *app) saveKey(db inventory, k record, key ed25519.PrivateKey, passphrase []byte) (record, error) {
+	if db.find(k.Alias) != -1 {
+		return k, errors.New("alias already in use")
+	}
+	pub := key.Public().(ed25519.PublicKey)
 	public, err := ssh.NewPublicKey(pub)
 	if err != nil {
 		return k, err
 	}
 	k.Created = time.Now().UTC().Truncate(time.Second)
-	k.Fingerprint = ssh.FingerprintSHA256(public)
+	fingerprint := ssh.FingerprintSHA256(public)
+	if k.Fingerprint != "" && k.Fingerprint != fingerprint {
+		return k, errors.New("private key does not match the expected fingerprint")
+	}
+	k.Fingerprint = fingerprint
 	k.File = "id_ed25519_" + hex.EncodeToString(pub[:8])
+	for _, other := range db.Keys {
+		if other.Fingerprint == k.Fingerprint || other.File == k.File {
+			return k, errors.New("that identity is already in the local inventory")
+		}
+	}
 	comment := "sskeys-" + k.Alias
 	var pemKey *pem.Block
 	if len(passphrase) > 0 {
@@ -184,8 +222,11 @@ func (a *app) create(db inventory, k record, passphrase []byte) (record, error) 
 	if err != nil {
 		return k, err
 	}
+	defer clear(pemKey.Bytes)
 	path := k.host(a.dir).IdentityFile
-	if err := private.Create(path, pem.EncodeToMemory(pemKey)); err != nil {
+	encoded := pem.EncodeToMemory(pemKey)
+	defer clear(encoded)
+	if err := private.Create(path, encoded); err != nil {
 		return k, err
 	}
 	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public))) + " " + comment + "\n"

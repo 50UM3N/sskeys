@@ -4,4 +4,6 @@ An operator at a laptop or server needs a fresh SSH identity for a specific mach
 
 The operator chooses which public key to authorize at the destination. Local operations require no accounts, API address or network connection. The VPN panel manages one optional system tunnel. Version checks are explicit.
 
-V1 excludes shared key storage, remote access audits, automated registration, rotation and revocation.
+The operator can check local file and configuration health without connecting to a server. For an external inventory, `sskeys export staging` prints one public key and its destination. The operator chooses where to copy it. Remote access audits, automated registration, rotation and revocation stay outside the CLI.
+
+An operator moving to a new computer can create a signed, encrypted recovery file and restore the same identity with a new local passphrase. The recovery file holds one key. The operator chooses its storage location and retains the recovery passphrase separately. Existing local keys and aliases are preserved.

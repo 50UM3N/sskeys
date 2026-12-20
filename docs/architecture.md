@@ -2,15 +2,25 @@
 
 ```mermaid
 flowchart TD
-    CLI[main.go and input.go] --> Menu[manage.go]
-    Menu --> Keys[keys.go and local inventory]
-    Keys --> SSH[internal/sshconfig]
+    CLI[main.go and input.go] --> Menu[menu.go and display.go]
+    Menu --> Status[status.go]
+    Status --> Keys[keys.go and local inventory]
+    Status --> SSH[internal/sshconfig]
+    Status --> VPN[internal/vpn and WireGuard tools]
+    Menu --> Manage[manage.go]
+    Manage --> Keys
+    Manage -->|export| Public[Public JSON on stdout]
+    Manage --> Recovery[recovery.go]
+    Recovery --> Backup[internal/backup]
+    Recovery --> Keys
+    Recovery --> Files
+    Keys --> SSH
     Keys --> Files[internal/private]
     SSH --> Files
-    Menu --> Git[github.go and optional local Git]
-    CLI --> Panel[connection.go]
+    Manage --> Git[github.go and optional local Git]
+    Menu --> Panel[connection.go]
     Panel --> Files
-    Panel --> VPN[internal/vpn and WireGuard tools]
+    Panel --> VPN
     CLI --> Release[distribution.go]
     Release -->|check-update| GH[Public GitHub release metadata]
 ```
@@ -18,3 +28,25 @@ flowchart TD
 The Go module builds a single executable. The program resolves its home directory with `os.UserHomeDir`. The shell and PowerShell launchers use `SSKEYS_VERSION` to select a release. No daemon, listener, database or background updater is required.
 
 For `sskeys server`, the program collects and validates login settings, locks the local state, re-reads it and generates a new Ed25519 pair with the Go standard library. The [SSH package](https://pkg.go.dev/golang.org/x/crypto/ssh) produces OpenSSH files. The program saves the metadata and renders the active aliases. See [file semantics](design.md).
+
+The menu and `sskeys status` share `overview`. It reads the inventory and checks the managed OpenSSH block with `sshconfig.Current`. Its optional `vpn.StatusQuiet` request never prompts for elevation. A failed VPN check leaves local actions available. Per-key file checks run when listing or choosing keys and in the detailed status report.
+
+Direct commands bypass menu selection. Both paths resolve an active alias through `withKey`. The `export` path uses `publicLine` and emits a dedicated JSON shape, with no need for a remote service or access token.
+
+The recovery commands use the same public fields as export. `recovery.go` unlocks the local OpenSSH file on backup and validates destination details on restore. `internal/backup` owns the file format and cryptographic operations. Restore re-reads the inventory under the file lock and uses the same exclusive `saveKey` and rollback path as key creation.
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant CLI
+    participant File
+    participant Local as Local inventory
+    User->>CLI: restore FILE
+    File->>CLI: Signed envelope
+    CLI->>CLI: Check signature and destination
+    CLI->>User: Alias, target and fingerprint
+    User->>CLI: Confirm and unlock
+    CLI->>CLI: Decrypt seed and match public key
+    User->>CLI: New local SSH passphrase
+    CLI->>Local: Reserve files and commit
+```

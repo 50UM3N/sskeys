@@ -48,20 +48,56 @@ func validAddress(host string) bool {
 	return true
 }
 
-// Validate rejects SSH patterns, option injection and expandable paths before
-// a key is created. The jump host is another alias, with its own login details.
-func Validate(h Host) error {
-	switch {
-	case !validAlias(h.Alias):
+// CheckAlias accepts a literal SSH alias without overriding GitHub defaults.
+func CheckAlias(alias string) error {
+	if !validAlias(alias) {
 		return errors.New("use an alias of up to 128 letters, digits, dots, dashes or underscores, starting with a letter or digit and without a trailing dot")
-	case !validAddress(h.HostName):
+	}
+	if strings.EqualFold(alias, "github.com") || strings.EqualFold(alias, "ssh.github.com") {
+		return errors.New("choose a separate alias to keep other GitHub URLs unchanged")
+	}
+	return nil
+}
+
+// CheckHostName requires one bare address or DNS name.
+func CheckHostName(host string) error {
+	if !validAddress(host) {
 		return errors.New("enter an IP address or DNS hostname without the port")
-	case !userPattern.MatchString(h.User):
+	}
+	return nil
+}
+
+// CheckUser validates the literal OpenSSH login name.
+func CheckUser(user string) error {
+	if !userPattern.MatchString(user) {
 		return errors.New("enter an SSH username of up to 64 letters, digits, dots, dashes or underscores, starting with a letter, digit or underscore")
-	case h.Port < 1 || h.Port > 65535:
+	}
+	return nil
+}
+
+// CheckPort excludes zero and values outside a TCP port.
+func CheckPort(port int) error {
+	if port < 1 || port > 65535 {
 		return errors.New("enter an SSH port between 1 and 65535")
-	case h.ProxyJump != "" && (!validAlias(h.ProxyJump) || strings.EqualFold(h.ProxyJump, h.Alias) || strings.EqualFold(h.ProxyJump, "none")):
+	}
+	return nil
+}
+
+// CheckJump permits one distinct jump alias. render checks indirect cycles.
+func CheckJump(alias, jump string) error {
+	if jump != "" && (!validAlias(jump) || strings.EqualFold(jump, alias) || strings.EqualFold(jump, "none")) {
 		return errors.New("enter a different SSH alias as the jump host or leave it empty")
+	}
+	return nil
+}
+
+// Validate applies the same checks as interactive prompts before a record
+// can affect the config. File paths must be absolute without expansion.
+func Validate(h Host) error {
+	for _, err := range []error{CheckAlias(h.Alias), CheckHostName(h.HostName), CheckUser(h.User), CheckPort(h.Port), CheckJump(h.Alias, h.ProxyJump)} {
+		if err != nil {
+			return err
+		}
 	}
 	path := filepath.ToSlash(h.IdentityFile)
 	if !filepath.IsAbs(h.IdentityFile) || strings.ContainsAny(path, "\\\"%$") || strings.IndexFunc(path, unicode.IsControl) >= 0 {
@@ -155,37 +191,57 @@ func render(config string, hosts []Host) (string, error) {
 	return block.String() + rest, nil
 }
 
-// Apply atomically replaces the managed aliases. It never invokes ssh to read
-// user settings, since even evaluating a Match exec clause can run commands.
+// readConfig gives status and sync the same view of the file and refuses
+// symlinks. A fresh account can have neither a directory nor a config.
+func readConfig(sshDir string) (string, error) {
+	dir, err := os.Lstat(sshDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !dir.IsDir() || (runtime.GOOS != "windows" && dir.Mode().Perm()&0022 != 0) {
+		return "", fmt.Errorf("expected %s to be a directory writable only by its owner, without symlinks", sshDir)
+	}
+	path := filepath.Join(sshDir, "config")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0200 == 0 || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
+		return "", fmt.Errorf("expected %s to be a regular file writable only by its owner, without symlinks", path)
+	}
+	data, err := private.Read(path)
+	return string(data), err
+}
+
+// Current compares the file with the exact result of Apply, without creating
+// directories or invoking ssh. Even evaluating a Match exec clause can run code.
+func Current(sshDir string, hosts []Host) (bool, error) {
+	config, err := readConfig(sshDir)
+	if err != nil {
+		return false, err
+	}
+	next, err := render(config, hosts)
+	return next == config, err
+}
+
+// Apply atomically replaces the managed aliases and preserves the rest.
 func Apply(sshDir string, hosts []Host) error {
 	if err := os.Mkdir(sshDir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	dir, err := os.Lstat(sshDir)
+	config, err := readConfig(sshDir)
 	if err != nil {
-		return err
-	}
-	if !dir.IsDir() || (runtime.GOOS != "windows" && dir.Mode().Perm()&0022 != 0) {
-		return fmt.Errorf("expected %s to be a directory writable only by its owner, without symlinks", sshDir)
-	}
-	path := filepath.Join(sshDir, "config")
-	var config string
-	info, err := os.Lstat(path)
-	if err == nil {
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0200 == 0 || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
-			return fmt.Errorf("expected %s to be a regular file writable only by its owner, without symlinks", path)
-		}
-		data, err := private.Read(path)
-		if err != nil {
-			return err
-		}
-		config = string(data)
-	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	next, err := render(config, hosts)
 	if err != nil || next == config {
 		return err
 	}
-	return private.Write(path, []byte(next))
+	return private.Write(filepath.Join(sshDir, "config"), []byte(next))
 }

@@ -7,3 +7,5 @@
 *.pem
 *.pub
 keys.json
+*.sskeys.json
+sskeys-*.json

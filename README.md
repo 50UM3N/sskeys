@@ -1,20 +1,40 @@
 # sskeys
 
-Create an SSH key for a server or a GitHub repository on the machine where you run the command. The interactive menu starts with a WireGuard connection check. Press Enter to keep working locally.
+Create and manage SSH keys for servers and GitHub repositories on this machine. The menu opens directly on your local keys, managed SSH aliases and optional WireGuard connection.
 
 ```text
-sskeys                         Open the menu
-sskeys --local server          Create a server login key without the VPN panel
-sskeys --local github          Create a repository deploy key without the VPN panel
-sskeys list                    See local keys and their purposes
-sskeys show staging            Print the public key and setup instructions
+sskeys                                 Open the menu
+sskeys status                          Check keys, OpenSSH settings and the tunnel
+sskeys --local server                  Create a server login key without the VPN panel
+sskeys --local github                  Create a repository deploy key without the VPN panel
+sskeys list                            See local keys and their purposes
+sskeys show staging                    Print the public key and setup instructions
+sskeys export staging                  Print a public JSON record for an inventory
+sskeys backup staging key.sskeys.json  Write one encrypted recovery file
+sskeys restore key.sskeys.json         Recover a key on a new machine
 ```
 
 The CLI runs as one binary on Windows, macOS and Linux, on x86-64 and ARM64. Generating keys requires no additional tools. Use OpenSSH to log in and Git with SSH for checkouts. Only the VPN actions require WireGuard.
 
+## Using the menu
+
+Type a shortcut or command name and press Enter. For example, `4` or `show` opens the active key list. Select a key by alias or by row, such as `#2`. Enter with no selection takes you back. At an ordinary terminal prompt, `:back` cancels the form. For a hidden passphrase or VPN paste, use Ctrl+C.
+
+Press Enter at the main menu to refresh, `?` for commands, or `0` to quit. Use `sskeys --local` to skip the automatic tunnel check. The menu adapts to narrow terminals. Set `NO_COLOR=1` to disable colors.
+
+Run `sskeys status` for a read-only report. For example, after adding two keys you might see
+
+```text
+  Local keys   2 active   0 archived
+  OpenSSH      Managed aliases in sync
+  WireGuard    Disconnected   Profile saved
+```
+
+The list below the summary checks for a private file and compares the public fingerprint to the inventory. The destination grants access separately. `sskeys --local status` skips WireGuard entirely.
+
 ## Run from GitHub
 
-These commands require a published GitHub release. Before the first release, [build from source](#build-and-release). Download the launcher, inspect it, then run it.
+The launchers use a published GitHub release. Check `sskeys --help` for `backup` and `restore`. If your release lacks these commands, [build from source](#build-and-release). Download the launcher, inspect it, then run it.
 
 **Windows PowerShell**
 
@@ -41,7 +61,7 @@ Run `sskeys version` to see the current build. `sskeys check-update` explicitly 
 ## First connection
 
 1. Install [WireGuard for Windows](https://www.wireguard.com/install/) in its usual Program Files location, [wireguard-tools for macOS](https://formulae.brew.sh/formula/wireguard-tools) with `brew install wireguard-tools`, or your Linux distribution's WireGuard tools with `wg` and `wg-quick`. On Linux, a profile with DNS servers may also need `resolvconf`.
-2. Run `sskeys`. Choose to paste a profile or press Enter to skip. Use one trusted client profile per machine. In a native terminal the paste is hidden. Enter `END` on a line by itself.
+2. Open **7  WireGuard** in the menu or run `sskeys vpn setup`. Use one trusted client profile per machine. In a native terminal the paste is hidden. Enter `END` on a line by itself.
 3. Review the endpoint, routes and DNS servers before saving and connecting. A default route can interrupt the SSH session you are using. Windows tunnel changes require an Administrator terminal. On Unix, run the CLI as yourself and authorize the WireGuard step with sudo.
 4. Run `sskeys vpn status` to check the latest handshake. The panel offers a replacement profile if the peer stops responding. An old handshake can also mean the peer is idle or offline. The CLI has no central service to confirm expiry.
 5. Run `sskeys vpn down` when finished. The Windows tunnel service can persist across reboots. Skipping the panel leaves existing connections alone.
@@ -80,6 +100,43 @@ sskeys link gh-example-project .
 
 After confirmation, this changes the local `origin` for that matching GitHub repository. It checks [Git's fetch and push destinations](https://git-scm.com/docs/git-remote) and refuses an unrelated origin, credentials in the URL, multiple URLs or a separate push URL. Use your usual `git pull` and, if permitted, `git push`.
 
+## Export a public key record
+
+Choose **E  Export public JSON** and an active key, or run
+
+```sh
+sskeys export staging
+```
+
+Copy the single JSON line into an inventory that accepts this format. Check the destination and compare its fingerprint with `sskeys show staging`. A server export includes the alias, public key, host, username, port and optional jump alias. A GitHub export includes the alias, public key, repository and requested write access. Treat the destination details as sensitive.
+
+The command writes to standard output. It never sends a key, contacts a destination or changes local settings. See the [export format](docs/design.md#public-export).
+
+## Back up and restore a private key
+
+Use **B  Encrypt key backup** or run the command below in a trusted terminal. Choose a new file in a private directory.
+
+```sh
+sskeys backup staging staging.sskeys.json
+```
+
+Unlock the existing SSH key if prompted. Enter a **separate recovery passphrase** twice, 12 to 256 bytes. Use a long, unique passphrase and keep it separate from the backup. Losing it makes the encrypted backup unusable.
+
+The file contains the encrypted private seed, public key and destination, signed by the SSH identity. **The destination and public key remain readable.** The command creates a local file. Transfer only that file to trusted backup storage. Keep the original key until you have tested recovery.
+
+On a new machine, use **R  Restore backup** or run
+
+```sh
+sskeys restore staging.sskeys.json
+sskeys show staging
+```
+
+Compare the displayed fingerprint with a trusted copy from the original device, check the destination and confirm. Enter the recovery passphrase, then choose a new, nonempty local SSH passphrase different from the recovery passphrase. The restored key has the same fingerprint. Review any jump host alias on the new machine before connecting.
+
+If a different key uses the original alias, choose another alias with `sskeys restore staging.sskeys.json staging-alt`. Restore refuses to replace a managed key, an existing key file or a conflicting SSH alias. **If an inventory entry still exists but its private file is missing**, recover on a clean user profile or a new machine. Keep the old inventory, public file and SSH settings intact while checking the recovered identity. A different alias on the original profile cannot bypass the duplicate identity check.
+
+See the [recovery format](docs/design.md#encrypted-recovery-file) and [security notes](docs/security.md).
+
 ## Local files and recovery
 
 | Location | Contents |
@@ -89,7 +146,7 @@ After confirmation, this changes the local `origin` for that matching GitHub rep
 | `~/.sskeys/sskeys.conf` | Saved WireGuard client profile, including its private key |
 | `~/.ssh/config` | A managed section above the existing OpenSSH settings |
 
-Run `sskeys sync` to rebuild the managed section after an interrupted write. `sskeys archive staging` removes an alias while keeping both key files and the record. Remove access separately on the server or GitHub. V1 has no key upload, central inventory, catalog, remote provisioning or remote revocation.
+If `sskeys status` reports **Out of sync**, inspect the settings and run `sskeys sync` to rebuild the managed section. `sskeys archive staging` removes an alias while keeping both key files and the record. Update any external inventory and remove access separately on the server or GitHub.
 
 Keep `~/.sskeys` private. Check [security and limitations](docs/security.md) for profile restrictions, file permissions and existing SSH settings.
 

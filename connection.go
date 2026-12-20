@@ -14,9 +14,11 @@ import (
 	"github.com/50UM3N/sskeys/internal/vpn"
 )
 
+// startVPN lets the direct key-creation commands proceed when a tunnel
+// cannot be inspected or connected.
 func (a *app) startVPN() error {
 	if err := a.vpnAction(""); err != nil {
-		if errors.Is(err, io.EOF) {
+		if errors.Is(err, io.EOF) || errors.Is(err, errCancelled) {
 			return err
 		}
 		fmt.Fprintln(os.Stderr, "VPN:", err)
@@ -25,14 +27,16 @@ func (a *app) startVPN() error {
 	return nil
 }
 
+// vpnAction keeps inspection read-only and serializes each tunnel change.
 func (a *app) vpnAction(action string) error {
 	path := filepath.Join(a.dir, "sskeys.conf")
 	if action == "" {
 		return a.panel(path)
 	}
 	if action == "status" {
+		heading("WireGuard   /   sskeys")
 		if _, err := os.Lstat(path); os.IsNotExist(err) {
-			fmt.Println("No saved WireGuard profile.")
+			fmt.Println("  No saved WireGuard profile. Run sskeys vpn setup to import one.")
 			return nil
 		}
 		s, err := vpn.Status(path)
@@ -62,42 +66,59 @@ func (a *app) vpnAction(action string) error {
 	}
 }
 
+// recent requires a plausible, recent handshake on this active interface.
 func recent(s vpn.State) bool {
 	age := time.Since(s.LastHandshake)
 	return s.Up && age >= 0 && age <= 3*time.Minute
 }
 
-func printState(s vpn.State) {
+// tunnelSummary distinguishes a live interface from evidence the peer
+// responded. A stale handshake alone never establishes remote expiry.
+func tunnelSummary(s vpn.State) string {
 	switch {
 	case !s.Up && s.Installed:
-		fmt.Println("  Tunnel      stopped, service still installed. Use sskeys vpn down to remove it.")
+		return paint(caution, "Stopped") + "   Service installed"
 	case !s.Up:
-		fmt.Println("  Tunnel      disconnected")
+		return "Disconnected   Profile saved"
 	case recent(s):
-		fmt.Printf("  Tunnel      connected, last handshake %s ago\n", time.Since(s.LastHandshake).Round(time.Second))
+		return paint(good, "Connected") + "   Handshake " + time.Since(s.LastHandshake).Round(time.Second).String() + " ago"
+	case s.LastHandshake.IsZero():
+		return paint(caution, "Tunnel up") + "   No handshake yet"
 	default:
-		fmt.Println("  Tunnel      up, no recent handshake")
-		if !s.LastHandshake.IsZero() {
-			fmt.Println("  Last seen  ", s.LastHandshake.Local().Format(time.RFC3339))
-		}
-		fmt.Println("  The peer may have expired, be offline or be idle. Paste a new profile if needed.")
+		return paint(caution, "Tunnel up") + "   No recent handshake"
 	}
 }
 
+// printState provides context and recovery for the connection panel.
+func printState(s vpn.State) {
+	field("Tunnel", tunnelSummary(s))
+	if !s.Up && s.Installed {
+		fmt.Println("  Use sskeys vpn down to remove the stopped service.")
+	}
+	if !s.LastHandshake.IsZero() {
+		field("Last seen", s.LastHandshake.Local().Format(time.RFC3339))
+	}
+	if s.Up && !recent(s) {
+		fmt.Println("  The peer may be idle, offline or expired. Check with the VPN administrator.")
+	}
+}
+
+// printRoutes shows the routing impact before any save or connection.
 func printRoutes(cfg vpn.Config) {
-	fmt.Printf("  Endpoint    %s\n  Routes      %s\n", cfg.Endpoint, cfg.AllowedIPs)
+	field("Endpoint", cfg.Endpoint)
+	field("Routes", cfg.AllowedIPs)
 	if cfg.DNS != "" {
-		fmt.Println("  DNS        ", cfg.DNS)
+		field("DNS", cfg.DNS)
 	}
 	if cfg.FullTunnel {
-		fmt.Println("  WARNING  A default route sends traffic through this VPN and may interrupt SSH.")
+		fmt.Println("  " + paint(caution, "WARNING") + "  A default route sends traffic through this VPN and may interrupt SSH.")
 	}
 }
 
 // Startup uses a non-interactive status query. Only an explicit check or a
 // tunnel change can request administrator privileges.
 func (a *app) panel(path string) error {
-	fmt.Println("\n  WIREGUARD   /   sskeys")
+	heading("WireGuard   /   sskeys")
 	_, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		fmt.Println("  No saved profile. Paste a WireGuard client config or skip for local keys.")
@@ -107,7 +128,7 @@ func (a *app) panel(path string) error {
 		}
 		for {
 			err = a.vpnAction("setup")
-			if err == nil || errors.Is(err, io.EOF) {
+			if err == nil || errors.Is(err, io.EOF) || errors.Is(err, errCancelled) {
 				return err
 			}
 			fmt.Fprintln(os.Stderr, "VPN:", err)
@@ -141,7 +162,9 @@ func (a *app) panel(path string) error {
 		printState(state)
 	}
 	for {
-		choice, err := a.ask("Connect (c), new profile (n), check (s), disconnect (d), continue locally (Enter)", "")
+		fmt.Println("\n  " + paint(accent, "C") + "  Connect      " + paint(accent, "D") + "  Disconnect")
+		fmt.Println("  " + paint(accent, "S") + "  Check        " + paint(accent, "N") + "  Replace profile")
+		choice, err := a.ask("Action (Enter to continue)", "")
 		if err != nil {
 			return err
 		}
@@ -160,7 +183,7 @@ func (a *app) panel(path string) error {
 		default:
 			continue
 		}
-		if errors.Is(err, io.EOF) {
+		if errors.Is(err, io.EOF) || errors.Is(err, errCancelled) {
 			return err
 		}
 		if err != nil {
@@ -171,8 +194,11 @@ func (a *app) panel(path string) error {
 	}
 }
 
+// setupVPN previews a validated profile and asks before replacing any
+// previous profile. Connecting is a separate, explicit choice.
 func (a *app) setupVPN(path string) error {
-	fmt.Println("Paste one trusted client config. Type END on a separate line, then press Enter.")
+	heading("Import WireGuard profile")
+	fmt.Println("  Paste one trusted client config. Type END on a separate line, then press Enter.")
 	raw, err := a.secret("WireGuard config (hidden)", true)
 	if err != nil {
 		return err
@@ -209,10 +235,11 @@ func (a *app) setupVPN(path string) error {
 	if err := private.Write(path, []byte(cfg.Text)); err != nil {
 		return err
 	}
-	fmt.Println("Profile saved.")
-	return a.connect(path)
+	fmt.Println(paint(good, "  Profile saved."))
+	return a.confirmConnection(path)
 }
 
+// connect previews a saved profile before asking for an explicit connection.
 func (a *app) connect(path string) error {
 	raw, err := private.Read(path)
 	if os.IsNotExist(err) {
@@ -225,7 +252,13 @@ func (a *app) connect(path string) error {
 	if err != nil {
 		return err
 	}
+	heading("Connect WireGuard")
 	printRoutes(cfg)
+	return a.confirmConnection(path)
+}
+
+// confirmConnection waits for a recent handshake after WireGuard starts.
+func (a *app) confirmConnection(path string) error {
 	if runtime.GOOS == "windows" {
 		fmt.Println("  Windows keeps the tunnel service across restarts until sskeys vpn down.")
 	}

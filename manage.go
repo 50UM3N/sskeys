@@ -1,28 +1,34 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
+	"github.com/50UM3N/sskeys/internal/backup"
 	"github.com/50UM3N/sskeys/internal/sshconfig"
 )
 
+// newKey previews the destination before collecting a passphrase. The lock
+// covers the final inventory check and local changes, not the user's input.
 func (a *app) newKey(purpose string) error {
+	db, err := a.load()
+	if err != nil {
+		return err
+	}
 	k := record{Purpose: purpose, Port: 22}
-	var err error
 	suggestion := ""
 	if purpose == "github" {
-		fmt.Println("\n  GITHUB DEPLOY KEY")
-		url, e := a.ask("GitHub repository URL", "")
-		if e != nil {
-			return e
-		}
-		k.Repo, err = parseRepo(url)
+		heading("New GitHub deploy key")
+		_, err = a.checked("GitHub URL or owner/repository", "", func(input string) error {
+			repo, err := parseRepo(input)
+			k.Repo = repo
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -32,14 +38,16 @@ func (a *app) newKey(purpose string) error {
 			suggestion = ""
 		}
 	} else {
-		fmt.Println("\n  SERVER LOGIN")
+		heading("New server login key")
 	}
-	k.Alias, err = a.ask("Unique SSH alias", suggestion)
+	k.Alias, err = a.checked("SSH alias", suggestion, func(alias string) error {
+		if db.find(alias) != -1 {
+			return errors.New("alias already in use")
+		}
+		return sshconfig.CheckAlias(alias)
+	})
 	if err != nil {
 		return err
-	}
-	if strings.EqualFold(k.Alias, "github.com") || strings.EqualFold(k.Alias, "ssh.github.com") {
-		return errors.New("choose a separate alias to keep other GitHub URLs unchanged")
 	}
 	if purpose == "server" {
 		if err = a.serverDetails(&k); err != nil {
@@ -54,15 +62,11 @@ func (a *app) newKey(purpose string) error {
 	if err = sshconfig.Validate(k.host(a.dir)); err != nil {
 		return err
 	}
-	db, err := a.load()
-	if err != nil {
-		return err
-	}
-	if db.find(k.Alias) != -1 {
-		return errors.New("alias already in use")
-	}
-	fmt.Printf("\n  %s  ->  %s\n  A new Ed25519 pair and a managed SSH alias will be saved locally.\n", k.Alias, k.target())
-	pass, err := a.passphrase()
+	fmt.Println()
+	field("Alias", k.Alias)
+	field("Destination", k.target())
+	fmt.Println("  This saves an Ed25519 key pair and an SSH alias on this machine.")
+	pass, err := a.passphrase("Key passphrase (hidden, Enter for none)", nil)
 	if err != nil {
 		return err
 	}
@@ -80,79 +84,89 @@ func (a *app) newKey(purpose string) error {
 	if err != nil {
 		return err
 	}
+	fmt.Println(paint(good, "  Key and SSH alias saved."))
 	return a.show(k)
 }
 
+// serverDetails shares prompts between creation and editing. A single
+// dash clears a saved jump alias without changing the other fields.
 func (a *app) serverDetails(k *record) error {
 	var err error
-	k.Host, err = a.ask("Server IP or hostname", k.Host)
+	k.Host, err = a.checked("Server IP or hostname", k.Host, sshconfig.CheckHostName)
 	if err != nil {
 		return err
 	}
-	k.User, err = a.ask("SSH login user", k.User)
+	k.User, err = a.checked("SSH user", k.User, sshconfig.CheckUser)
 	if err != nil {
 		return err
 	}
-	port, err := a.ask("SSH port", strconv.Itoa(k.Port))
+	_, err = a.checked("SSH port", strconv.Itoa(k.Port), func(value string) error {
+		port, err := strconv.Atoi(value)
+		if err != nil {
+			return errors.New("enter a numeric port from 1 to 65535")
+		}
+		k.Port = port
+		return sshconfig.CheckPort(port)
+	})
 	if err != nil {
 		return err
 	}
-	k.Port, err = strconv.Atoi(port)
-	if err != nil {
-		return errors.New("enter a numeric port from 1 to 65535")
-	}
-	k.Jump, err = a.ask("Jump host alias (optional, - to clear)", k.Jump)
-	if k.Jump == "-" {
-		k.Jump = ""
-	}
+	_, err = a.checked("Jump alias (optional, - to clear)", k.Jump, func(value string) error {
+		if value == "-" {
+			value = ""
+		}
+		k.Jump = value
+		return sshconfig.CheckJump(k.Alias, value)
+	})
 	return err
 }
 
+// show separates the single copyable public line from the setup commands.
 func (a *app) show(k record) error {
 	public, err := a.publicLine(k)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("\n  %s  |  %s  |  %s\n  %s\n\nPublic key\n%s\n\n", k.Alias, k.target(), k.Created.Format("2006-01-02"), k.Fingerprint, public)
+	heading(k.Alias)
+	field("Destination", k.target())
+	field("Created", k.Created.Format("2006-01-02"))
+	field("Fingerprint", k.Fingerprint)
+	fmt.Printf("\n  %s\n%s\n\n", paint(bold, "Public key"), public)
 	if k.Purpose == "server" {
-		fmt.Printf("Ask the server administrator to add this public line to %s's ~/.ssh/authorized_keys.\nThen connect with  ssh %s\n", k.User, k.Alias)
+		fmt.Printf("  Ask the administrator to add this line to %s's ~/.ssh/authorized_keys.\n", k.User)
+		field("Connect", "ssh "+k.Alias)
 	} else {
-		fmt.Printf("Add the public key at https://github.com/%s/settings/keys\nUse %s as the title. ", k.Repo, k.Alias)
+		fmt.Printf("  Add the public key at https://github.com/%s/settings/keys\n  Use %s as the title. ", k.Repo, k.Alias)
 		if k.Write {
 			fmt.Println("Enable 'Allow write access' for pushes.")
 		} else {
 			fmt.Println("Leave 'Allow write access' off for read-only use.")
 		}
-		fmt.Printf("\n  New checkout       git clone %s\n  Existing checkout  sskeys link %s .\n  Manual setup       git remote set-url origin %s\n", k.remote(), k.Alias, k.remote())
+		field("Clone", "git clone "+k.remote())
+		field("Link", "sskeys link "+k.Alias+" .")
+		field("Manual", "git remote set-url origin "+k.remote())
 	}
+	field("Public JSON", "sskeys export "+k.Alias)
 	return nil
 }
 
-func (a *app) list() error {
-	db, err := a.load()
+// publicEntry selects only the validated public destination for transfer.
+func (a *app) publicEntry(k record) (backup.Entry, error) {
+	public, err := a.publicLine(k)
 	if err != nil {
-		return err
+		return backup.Entry{}, err
 	}
-	if len(db.Keys) == 0 {
-		fmt.Println("No local keys yet. Run sskeys server or sskeys github.")
-		return nil
+	entry := backup.Entry{Alias: k.Alias, Purpose: k.Purpose, PublicKey: public}
+	if k.Purpose == "github" {
+		entry.Repository, entry.Write = k.Repo, &k.Write
+	} else {
+		entry.Host, entry.User, entry.Port, entry.ProxyJump = k.Host, k.User, k.Port, k.Jump
 	}
-	out := tabwriter.NewWriter(os.Stdout, 0, 4, 3, ' ', 0)
-	fmt.Fprintln(out, "ALIAS\tPURPOSE\tDESTINATION\tCREATED\tLOCAL STATE")
-	for _, k := range db.Keys {
-		state := "ready"
-		if k.Archived {
-			state = "archived"
-		} else if fi, e := os.Lstat(k.host(a.dir).IdentityFile); e != nil || !fi.Mode().IsRegular() {
-			state = "missing private key"
-		} else if _, e := a.publicLine(k); e != nil {
-			state = "check public key"
-		}
-		fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", k.Alias, k.Purpose, k.target(), k.Created.Format("2006-01-02"), state)
-	}
-	return out.Flush()
+	return entry, nil
 }
 
+// withKey resolves active aliases only, taking the file lock before any
+// action that rewrites the inventory.
 func (a *app) withKey(cmd string, args []string) error {
 	if cmd == "edit" || cmd == "archive" {
 		lock, err := a.lock()
@@ -173,10 +187,19 @@ func (a *app) withKey(cmd string, args []string) error {
 	switch cmd {
 	case "show":
 		return a.show(*k)
+	case "export":
+		entry, err := a.publicEntry(*k)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(entry)
+	case "backup":
+		return a.backup(*k, args[1])
 	case "edit":
 		if k.Purpose != "server" {
 			return errors.New("only server login settings can be edited")
 		}
+		heading("Edit " + k.Alias)
 		if err := a.serverDetails(k); err != nil {
 			return err
 		}
@@ -189,7 +212,8 @@ func (a *app) withKey(cmd string, args []string) error {
 				return fmt.Errorf("%s still uses this jump host", other.Alias)
 			}
 		}
-		fmt.Println("Both key files stay on disk. Revoke access separately on GitHub or the server.")
+		heading("Archive " + k.Alias)
+		fmt.Println("  Both key files stay on disk. Revoke access separately on GitHub or the server.")
 		k.Archived = true
 	case "link":
 		dir := "."
@@ -207,10 +231,11 @@ func (a *app) withKey(cmd string, args []string) error {
 	if err = a.commit(db); err != nil {
 		return err
 	}
-	fmt.Println("Saved inventory and SSH config.")
+	fmt.Println(paint(good, "  Inventory and SSH config saved."))
 	return nil
 }
 
+// sync rebuilds the managed block using the last saved local inventory.
 func (a *app) sync() error {
 	lock, err := a.lock()
 	if err != nil {
@@ -224,10 +249,7 @@ func (a *app) sync() error {
 	if len(db.Keys) == 0 {
 		return errors.New("no saved keys to sync")
 	}
-	hosts, err := db.hosts(a.dir)
-	if err != nil {
-		return err
-	}
+	hosts := db.hosts(a.dir)
 	if err := sshconfig.Apply(filepath.Join(a.home, ".ssh"), hosts); err != nil {
 		return err
 	}
