@@ -26,12 +26,19 @@ var actions = [][2]menuAction{
 	{{"6", "archive", "Archive alias"}, {"0", "quit", "Quit"}},
 }
 
+var boxActions = [][2]menuAction{
+	{{"O", "box", "Connect or configure"}, {"P", "box backup", "Back up all keys"}},
+	{{"G", "box restore", "Restore from Box"}, {"X", "box sync", "Compare and sync"}},
+}
+
 // actionFor accepts a shortcut or command without parsing shell input.
 func actionFor(choice string) menuAction {
-	for _, row := range actions {
-		for _, item := range row {
-			if strings.EqualFold(choice, item.key) || strings.EqualFold(choice, item.command) {
-				return item
+	for _, group := range [][][2]menuAction{actions, boxActions} {
+		for _, row := range group {
+			for _, item := range row {
+				if strings.EqualFold(choice, item.key) || strings.EqualFold(choice, item.command) {
+					return item
+				}
 			}
 		}
 	}
@@ -39,7 +46,7 @@ func actionFor(choice string) menuAction {
 }
 
 // options stacks the two sections on narrow terminals.
-func options() {
+func options(local bool) {
 	if width() < 56 {
 		for column, title := range []string{"Keys", "Tools"} {
 			fmt.Printf("\n  %s\n", paint(bold, title))
@@ -53,6 +60,18 @@ func options() {
 			fmt.Printf("  %s  %-22s  %s  %s\n", paint(accent, row[0].key), row[0].title, paint(accent, row[1].key), row[1].title)
 		}
 	}
+	if !local {
+		fmt.Printf("\n  %s\n", paint(bold, "Box"))
+		for _, row := range boxActions {
+			if width() < 56 {
+				for _, item := range row {
+					fmt.Printf("  %s  %s\n", paint(accent, item.key), item.title)
+				}
+			} else {
+				fmt.Printf("  %s  %-22s  %s  %s\n", paint(accent, row[0].key), row[0].title, paint(accent, row[1].key), row[1].title)
+			}
+		}
+	}
 	fmt.Println()
 }
 
@@ -63,7 +82,7 @@ func (a *app) menu(local bool) error {
 		if _, err := a.overview(local); err != nil {
 			fmt.Fprintln(os.Stderr, "  Inventory:", err)
 		}
-		options()
+		options(local)
 		choice, err := a.ask("Action (Enter to refresh)", "")
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -84,6 +103,9 @@ func (a *app) menu(local bool) error {
 			return nil
 		case "server", "github":
 			err = a.newKey(cmd)
+		case "box", "box backup", "box restore", "box sync":
+			_, action, _ := strings.Cut(cmd, " ")
+			err = a.boxAction(action)
 		case "show", "export", "backup", "edit", "archive", "link":
 			err = a.chooseKey(action)
 		case "restore":

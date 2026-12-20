@@ -82,6 +82,7 @@ func (a *app) tunnelState(path string, quiet bool) (vpn.State, error) {
 
 // disconnect releases only resources acquired by this invocation.
 func (a *app) disconnect() error {
+	a.signOut()
 	session := a.session
 	a.session = nil
 	if err := session.Close(); err != nil {

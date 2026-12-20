@@ -1,6 +1,6 @@
 # sskeys
 
-Create and manage SSH keys for servers and GitHub repositories on this machine. The menu opens directly on your local keys, managed SSH aliases and optional WireGuard connection.
+Create and manage SSH keys for servers and GitHub repositories on this machine. The menu opens directly on your local keys, managed SSH aliases and optional WireGuard connection. Version 2 can also back up and restore managed keys with a compatible Box server.
 
 ```text
 sskeys                                 Open the menu
@@ -30,11 +30,37 @@ Run `sskeys status` for a read-only report. For example, after adding two keys y
   WireGuard    Disconnected   Profile saved
 ```
 
-The list below the summary checks for a private file and compares the public fingerprint to the inventory. The destination grants access separately. `sskeys --local status` skips WireGuard entirely.
+The list below the summary checks for a private file and compares the public fingerprint to the inventory. The destination grants access separately. `sskeys --local status` skips WireGuard and Box.
+
+## Using Box
+
+The local inventory works without a server. If you already have v1 keys, keep the same user profile. Nothing uploads on startup.
+
+1. If your server requires a VPN, connect through **7** first. Keep the menu open.
+2. Choose **O → C**. Enter the server IP and optional HTTPS port (default 443). Use a verified CA file if prompted. Enter your Box login and password after certificate and catalog verification.
+3. Choose **P** to back up all managed keys. Review the destinations and archived entries. Approving sends the public settings and an encrypted copy of each private key with its SSH passphrase. Unlock previously protected keys when prompted. A failure on one key leaves successful transfers in place.
+4. After an interactive create, edit, archive or file restore, you can decline the upload and compare later. **O → F** remembers offline mode. Use `--local` to suppress Box for a single invocation.
+5. Use **G** on a new computer to restore your account's keys. Verify fingerprints and destinations. The CLI recreates the original OpenSSH files and rebuilds only its managed SSH configuration. Existing file paths and conflicting aliases have additional checks.
+
+| Command | Behavior |
+| --- | --- |
+| `sskeys box` | Open the Box menu. |
+| `sskeys box connect` | Verify the server, sign in and remember the endpoint and login. Each process gets its own session. |
+| `sskeys box backup` | Review changes for all active and archived keys. |
+| `sskeys box restore` | Recover from the current account's encrypted vault. |
+| `sskeys box sync` | Compare both sides. For conflicts, keep Local, keep Box, inspect the differences or skip. |
+| `sskeys box migrate` | Copy to another reachable server and verify the destination by reading back each key. |
+| `sskeys box offline` | Sign out and stop offering uploads until explicitly reconnected. |
+
+For example, when two devices change the port of the same server, **X** shows both versions. Choose **3** for details and **4** to leave both alone. A newer change made after preview requires another comparison. The original `sskeys sync` still rebuilds local aliases.
+
+**Changing servers.** Use **O → M** with both servers reachable. The CLI opens each source record locally and seals it for the destination account. The old vault stays intact. Choose **O → C** to switch after verification. If both servers use the same IP and port, use **G** to restore everything locally before the switch, verify your keys, configure the replacement and use **P**. Keep the original or a separate recovery file until a clean restore succeeds. This transfers SSH identities, leaving VPN profiles, remote access policies and other SSH files alone.
+
+**Password changes.** Box operators share public key details. Each account unlocks its own private copies using its Box password. Use Account to change the password while the original is known. An administrative reset cannot decrypt a populated vault. Keep an independent recovery file for critical keys. See [security notes](docs/security.md#box-vault).
 
 ## Run from GitHub
 
-The launchers use a published GitHub release. Check `sskeys --help` for `backup` and `restore`. If your release lacks these commands, [build from source](#build-and-release). Download the launcher, inspect it, then run it.
+The launchers use a published GitHub release. Check `sskeys --help` for `box sync`. If your release lacks this command, [build from source](#build-and-release). Download the launcher, inspect it, then run it.
 
 **Windows PowerShell**
 

@@ -34,6 +34,7 @@ func (a *app) overview(local bool) (inventory, error) {
 	if local {
 		field("WireGuard", "Skipped (--local)")
 	} else {
+		a.printBox()
 		path := filepath.Join(a.dir, "sskeys.conf")
 		state, statusErr := a.tunnelState(path, true)
 		switch {

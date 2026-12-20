@@ -18,9 +18,16 @@
 - The CLI closes only the tunnel it started on quit, end of input, handled termination signals or handshake failure. A pre-existing tunnel stays under its original owner's control. An explicit **Disconnect** checks that a matching profile is present.
 - A power loss, forced kill or OS shutdown can prevent cleanup. On Windows a stopped or running service can remain. Check **7 → S** and disconnect a matching leftover tunnel with **7 → D**. Installed software, the saved profile and any VPN applications opened independently stay in place.
 
-## Recovery
+## Box vault
 
-- `sskeys backup` creates a new private file with the same file protection as the key inventory. Its public metadata includes the signed SSH destination. The CLI never uploads files. Only transfer a backup to storage you trust.
+- Box transfers require an explicit connection. The CLI accepts a verified HTTPS endpoint and a known catalog, follows no redirects and sends no inventory during discovery. A custom CA file replaces system roots for that connection. Obtain it over a trusted channel.
+- A Box password authenticates to the server and unlocks the vault. Box handles this password and the random vault key during initialization and password changes. This design requires a trusted Box server. Anyone able to sign in and unlock this account can retrieve both a protected private key and its SSH passphrase.
+- The password, session token and unwrapped key stay out of local settings and the inventory. The CLI offers transfer after local interactive changes. Piped local workflows stay local. An explicit Box command can still read from stdin. Use a trusted terminal.
+- Each account owns its encrypted private copies. Public keys, aliases and destinations are visible to other operators. Always review remote settings. A changed destination requires separate verification before connecting. A normal password change protects the same vault key under the new password. An administrative reset cannot restore access to encrypted entries. Protect any downloaded files.
+
+## Independent recovery files
+
+- `sskeys backup` creates a new private file with the same file protection as the key inventory. Its public metadata includes the signed SSH destination. This command works offline. Only transfer a backup to storage you trust.
 - Use a strong, unique recovery passphrase. A copy of the file permits offline passphrase guesses. The 12 to 256 byte bound leaves passphrase strength to the operator. Store the passphrase separately and never send it to an inventory service.
 - The [signed envelope](design.md#encrypted-recovery-file) authenticates the metadata and ciphertext under the included public key. Someone can substitute a whole backup from another identity. Always verify the fingerprint against a separately trusted copy. A valid signature alone cannot establish that the operator can decrypt the file. Test restore before relying on it.
 - Restore checks the destination settings and any new alias, verifies the decrypted key against the signer, then writes an encrypted local private key. The old SSH passphrase is absent from the file. A backup never includes a WireGuard profile, other SSH keys or a copy of the local inventory.

@@ -75,7 +75,13 @@ func (a *app) newKey(purpose string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	var saved record
+	defer func() {
+		lock.Close()
+		if saved.File != "" {
+			a.offerUpload(saved, pass)
+		}
+	}()
 	db, err = a.load()
 	if err != nil {
 		return err
@@ -85,6 +91,7 @@ func (a *app) newKey(purpose string) error {
 		return err
 	}
 	fmt.Println(paint(good, "  Key and SSH alias saved."))
+	saved = k
 	return a.show(k)
 }
 
@@ -168,12 +175,18 @@ func (a *app) publicEntry(k record) (backup.Entry, error) {
 // withKey resolves active aliases only, taking the file lock before any
 // action that rewrites the inventory.
 func (a *app) withKey(cmd string, args []string) error {
+	var saved record
 	if cmd == "edit" || cmd == "archive" {
 		lock, err := a.lock()
 		if err != nil {
 			return err
 		}
-		defer lock.Close()
+		defer func() {
+			lock.Close()
+			if saved.File != "" {
+				a.offerUpload(saved, nil)
+			}
+		}()
 	}
 	db, err := a.load()
 	if err != nil {
@@ -232,6 +245,7 @@ func (a *app) withKey(cmd string, args []string) error {
 		return err
 	}
 	fmt.Println(paint(good, "  Inventory and SSH config saved."))
+	saved = *k
 	return nil
 }
 

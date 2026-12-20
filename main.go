@@ -14,19 +14,20 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/50UM3N/sskeys/internal/box"
 	"github.com/50UM3N/sskeys/internal/private"
 	"github.com/50UM3N/sskeys/internal/vpn"
 	"golang.org/x/term"
 )
 
-var version = "v1.0.2-dev"
+var version = "v2.0.0-dev"
 
 //go:embed THIRD_PARTY_LICENSE.txt
 var goLicense string
 
 const help = `sskeys [--local] [COMMAND]
 
-  Run sskeys to open the menu. Use --local to skip WireGuard checks.
+  Run sskeys to open the menu. Use --local for this invocation without Box or VPN prompts.
 
 Create
   server           Create a server login key and SSH alias
@@ -41,6 +42,15 @@ Inspect
 Recovery
   backup ALIAS FILE       Save an encrypted private key backup
   restore FILE [ALIAS]    Restore an encrypted backup under a free alias
+
+Box
+  box              Open the Box connection and sync menu
+  box connect      Configure the server IP and HTTPS port, then sign in
+  box backup       Preview and back up all managed keys, including archived keys
+  box restore      Review and restore your keys from Box
+  box sync         Compare both sides and resolve changes
+  box migrate      Copy your vault to a replacement Box
+  box offline      Stay local until the next explicit connection
 
 Manage
   edit ALIAS       Change a server's host, user, port or jump host
@@ -67,6 +77,9 @@ type app struct {
 	tty       bool
 	session   *vpn.Session
 	ctx       context.Context
+	localOnly bool
+	client    *box.Client
+	server    boxSettings
 }
 
 // main keeps diagnostics off stdout so an export can be redirected safely.
@@ -93,6 +106,7 @@ func main() {
 // Direct commands hold a new tunnel open until the operator is done with it.
 func (a *app) execute(args []string) (err error) {
 	defer func() {
+		a.signOut()
 		if a.session != nil {
 			err = errors.Join(err, a.disconnect())
 		}
@@ -115,6 +129,7 @@ func (a *app) execute(args []string) (err error) {
 func (a *app) run(args []string) error {
 	local := len(args) > 0 && args[0] == "--local"
 	if local {
+		a.localOnly = true
 		args = args[1:]
 	}
 	if len(args) == 0 {
@@ -155,6 +170,9 @@ func (a *app) run(args []string) error {
 	}
 	if cmd == "vpn" && len(args) <= 1 && !local {
 		return a.vpnAction(strings.Join(args, ""))
+	}
+	if cmd == "box" && len(args) <= 1 && !a.localOnly {
+		return a.boxAction(strings.Join(args, ""))
 	}
 	switch cmd {
 	case "backup":

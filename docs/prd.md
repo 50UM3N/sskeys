@@ -9,3 +9,5 @@ On a supported machine the operator can install missing WireGuard tools, connect
 The operator can check local file and configuration health without connecting to a server. For an external inventory, `sskeys export staging` prints one public key and its destination. The operator chooses where to copy it. Remote access audits, automated registration, rotation and revocation stay outside the CLI.
 
 An operator moving to a new computer can create a signed, encrypted recovery file and restore the same identity with a new local passphrase. The recovery file holds one key. The operator chooses its storage location and retains the recovery passphrase separately. Existing local keys and aliases are preserved.
+
+With a compatible Box account the operator can opt in to backing up the managed local inventory, including archived keys and SSH passphrases. A change on both sides presents a comparison before either side is updated. For example, **O → M** copies the user's encrypted SSH identities to a replacement server and checks each result. The local-only path remains available without a Box account.

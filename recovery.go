@@ -172,14 +172,22 @@ func (a *app) restore(path, alias string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	var saved record
+	defer func() {
+		lock.Close()
+		if saved.File != "" {
+			a.offerUpload(saved, local)
+		}
+	}()
 	db, err = a.load()
 	if err != nil {
 		return err
 	}
-	if _, err := a.saveKey(db, k, key, local); err != nil {
+	restored, err := a.saveKey(db, k, key, local)
+	if err != nil {
 		return err
 	}
+	saved = restored
 	fmt.Printf("  Restored %s. Use sskeys show %s to review the public key.\n", k.Alias, k.Alias)
 	return nil
 }

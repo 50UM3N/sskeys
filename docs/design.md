@@ -12,6 +12,31 @@ On Linux and macOS, `internal/vpn/session.sh` is embedded in the executable. One
 
 Windows creates a manual-start [WireGuard tunnel service](https://github.com/WireGuard/wireguard-windows/blob/master/docs/enterprise.md). The process holds the service handle through shutdown and uses it to stop and delete that instance. Existing services block a new start. Explicit disconnect can also remove a matching service from an older release.
 
+## Box protocol and synchronization
+
+`GET /api/sskeys/catalog` returns version 2 and operations for login, logout, list, read and save. A server is an IP address and HTTPS port. For example, `192.0.2.10` with the default port uses `https://192.0.2.10/api/sskeys/catalog`. Each method and relative path must match the client allowlist. A successful login returns a short-lived session token, immutable account id and wrapped vault key.
+
+- The account wrapper uses a random 16-byte salt, PBKDF2-HMAC-SHA256 with 600000 iterations and a 32-byte result to protect a random 32-byte key. AES-256-GCM authenticates the UTF-8 string `sskeys-v2:wrap:` followed by the account id.
+- The vault key encrypts UTF-8 JSON containing the original OpenSSH file in `privateKey`, the SSH `passphrase` (empty if unprotected) and RFC3339 `createdAt`. The authenticated data is `sskeys-v2:secret:` followed by the public SHA-256 fingerprint. Both layers use fresh 12-byte nonces, appended 16-byte tags and standard padded base64.
+- Ed25519 signs the authenticated data string, encoded nonce and encoded ciphertext separated by LF. The CLI verifies the signature, unlocks the file and matches its public identity. Public destination settings can change independently and need review.
+- `~/.sskeys/box.json` keeps the selected server, CA path, login, account id, offline preference, last transfer time and per-fingerprint marks. A mark combines the public record id, metadata digest, local file digest and the account's remote vault entry id. A write requires the exact Box revision previewed by the operator. Version zero creates a new identity.
+
+```mermaid
+flowchart TD
+    A[Compare by fingerprint] --> B{Changed since last agreement?}
+    B -->|Local only| C[Offer upload]
+    B -->|Box only| D[Offer restore]
+    B -->|Both or no common state| E[Choose Local, Box or Skip]
+    B -->|Neither| F[Leave unchanged]
+    C --> G[Confirm preview]
+    D --> G
+    E --> G
+    G --> H[Check revision and identity]
+    H --> I[Record completed changes]
+```
+
+An upload-only or restore-only operation asks before reversing direction. For example, an offline edit to a destination already edited on another machine requires a choice. Restores process managed jump hosts before keys that reference them. A renamed jump alias needs confirmation before use. Moves open the signed material in the source session, encrypt under the destination session and compare a readback. A move never deletes the source.
+
 ## Menu and status
 
 The action table in `menu.go` supplies shortcuts and command names. At widths below 56 columns, the key and tool menus stack. The inventory uses a table only when all columns fit. For long aliases and destinations, it switches to one record per block so the entire target remains visible. Redirected output, `TERM=dumb` and nonempty `NO_COLOR` disable ANSI styling.
