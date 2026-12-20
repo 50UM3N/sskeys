@@ -6,16 +6,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
-// A tunnel service may reload the user-owned file as SYSTEM at boot. Refuse
-// to start if the machine allows hooks, even though Parse always rejects them.
+const serviceName = "WireGuardTunnel$" + tunnel
+
+var errAdministrator = errors.New("open sskeys as Administrator to install WireGuard or change the tunnel")
+
+// A tunnel service reads the user-owned file as SYSTEM. Refuse to start if
+// the machine allows hooks, even though Parse always rejects them.
 // Leave status and removal available so an existing service can be stopped.
 func canStart() error {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return errAdministrator
+	}
 	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\WireGuard`, registry.QUERY_VALUE)
 	if errors.Is(err, registry.ErrNotExist) {
 		return nil
@@ -51,10 +57,10 @@ func wireGuardTool(name string) (string, error) {
 	return path, nil
 }
 
-// WireGuard replaces stopped services during installation. Check the original
-// profile path even if the interface is down so another user's service survives.
+// serviceInstalled checks the executable and original profile path even when
+// the tunnel is down, so another user's service survives a disconnect.
 func serviceInstalled(path string) (bool, error) {
-	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\WireGuardTunnel$`+tunnel, registry.QUERY_VALUE)
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+serviceName, registry.QUERY_VALUE)
 	if errors.Is(err, registry.ErrNotExist) {
 		return false, nil
 	}
@@ -105,35 +111,4 @@ func (query) show(args ...string) (string, error) {
 		return "", fmt.Errorf("cannot query WireGuard, try a terminal running as Administrator: %w", err)
 	}
 	return text, nil
-}
-
-func switchTunnel(path string, _ Config, up bool) error {
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		return errors.New("start a terminal as Administrator to change the WireGuard tunnel")
-	}
-	wireguard, err := wireGuardTool("wireguard")
-	if err != nil {
-		return err
-	}
-	action, target := "/uninstalltunnelservice", tunnel
-	if up {
-		action, target = "/installtunnelservice", path
-	}
-	if _, err = run("", false, wireguard, action, target); err != nil {
-		return fmt.Errorf("WireGuard %s failed, check the WireGuard log: %w", action, err)
-	}
-	if !up {
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			installed, err := serviceInstalled(path)
-			if err != nil || !installed {
-				return err
-			}
-			if time.Now().After(deadline) {
-				return errors.New("WireGuard service is still stopping, check its status before replacing the profile")
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-	}
-	return nil
 }

@@ -7,7 +7,6 @@ import (
 	"strconv"
 
 	"github.com/50UM3N/sskeys/internal/sshconfig"
-	"github.com/50UM3N/sskeys/internal/vpn"
 )
 
 // overview reads the inventory and managed SSH config once per screen. Only
@@ -36,12 +35,14 @@ func (a *app) overview(local bool) (inventory, error) {
 		field("WireGuard", "Skipped (--local)")
 	} else {
 		path := filepath.Join(a.dir, "sskeys.conf")
-		state, statusErr := vpn.StatusQuiet(path)
+		state, statusErr := a.tunnelState(path, true)
 		switch {
 		case os.IsNotExist(statusErr):
 			field("WireGuard", "No saved profile")
 		case statusErr != nil:
 			field("WireGuard", paint(caution, "Unavailable")+"   Run sskeys vpn status")
+		case a.session != nil:
+			field("WireGuard", tunnelSummary(state)+"   Disconnects on exit")
 		default:
 			field("WireGuard", tunnelSummary(state))
 		}

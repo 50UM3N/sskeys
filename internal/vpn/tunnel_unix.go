@@ -3,8 +3,12 @@
 package vpn
 
 import (
+	"bufio"
+	"context"
+	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +16,9 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 )
 
 func canStart() error { return nil }
@@ -19,7 +26,7 @@ func canStart() error { return nil }
 // Only resolve system packages and the standard Homebrew and MacPorts paths.
 // A caller's PATH is untrusted when sudo is involved.
 func wireGuardTool(name string) (string, error) {
-	dirs := []string{"/usr/bin", "/usr/sbin", "/bin", "/usr/local/bin", "/usr/local/sbin", "/run/current-system/sw/bin"}
+	dirs := []string{"/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/local/bin", "/usr/local/sbin", "/run/current-system/sw/bin"}
 	if runtime.GOOS == "darwin" {
 		dirs = []string{"/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin"}
 	}
@@ -78,35 +85,113 @@ func (q query) show(args ...string) (string, error) {
 	return text, nil
 }
 
-// The root process receives the validated bytes over stdin, so replacing a
-// user-writable file after validation cannot introduce wg-quick hooks. Neither
-// config text nor paths are interpolated into shell source.
-const quickScript = `set -eu
-PATH=/usr/sbin:/usr/bin:/sbin:/bin
-unset WG_QUICK_USERSPACE_IMPLEMENTATION
-umask 077
-dir=$(mktemp -d /tmp/sskeys.XXXXXXXX)
-trap 'rm -f "$dir/sskeys.conf"; rmdir "$dir"' EXIT
-cat > "$dir/sskeys.conf"
-PATH="$3:$PATH" "$1" "$2" "$dir/sskeys.conf" 2>/dev/null`
+//go:embed session.sh
+var quickScript string
 
-func switchTunnel(_ string, cfg Config, up bool) error {
+// sessionCommand authorizes one fixed helper for both up and down. No private
+// material is included in the arguments. Only the two public identities are
+// needed to verify ownership again before removal.
+func sessionCommand(ctx context.Context, cfg Config, action string) (*exec.Cmd, error) {
 	quick, err := wireGuardTool("wg-quick")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if _, err := wireGuardTool("wg"); err != nil {
-		return err
-	}
-	action := "down"
-	if up {
-		action = "up"
-	}
-	_, err = (query{}).elevated(cfg.Text, false, "/bin/sh", "-c", quickScript, "sskeys", quick, action, filepath.Dir(quick))
+	wg, err := wireGuardTool("wg")
 	if err != nil {
-		return fmt.Errorf("wg-quick %s failed, check sudo, DNS tools and existing routes: %w", action, err)
+		return nil, err
+	}
+	exe := "/bin/sh"
+	args := []string{"-c", quickScript, "sskeys", quick, wg, filepath.Dir(quick), action, cfg.localKey, cfg.peerKey, runtime.GOOS}
+	if os.Geteuid() != 0 {
+		args = append([]string{"--", exe}, args...)
+		exe = "/usr/bin/sudo"
+	}
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Dir = "/"
+	cmd.Stderr = os.Stderr
+	return cmd, nil
+}
+
+// stopTunnel is the explicit recovery path for a matching legacy tunnel.
+func stopTunnel(_ string, cfg Config) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd, err := sessionCommand(ctx, cfg, "down")
+	if err != nil {
+		return err
+	}
+	cmd.Stdin = strings.NewReader(cfg.Text + "END\n")
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("could not verify and stop WireGuard: %w", err)
 	}
 	return nil
+}
+
+// startSession owns both ends of the lifetime protocol. Closing the input
+// pipe on any exit lets the same privileged helper undo its work without
+// renewing sudo credentials or reading the user's profile again.
+func startSession(_ string, cfg Config) (*Session, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd, err := sessionCommand(ctx, cfg, "up")
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		in.Close()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, err
+	}
+	closeSession := sync.OnceValue(func() error {
+		in.Close()
+		timer := time.AfterFunc(25*time.Second, cancel)
+		defer timer.Stop()
+		defer cancel()
+		if err := cmd.Wait(); err != nil {
+			return fmt.Errorf("WireGuard helper exited: %w", err)
+		}
+		return nil
+	})
+	reader := bufio.NewReader(out)
+	exchange := func(request string, timeout time.Duration) (string, error) {
+		deadline := time.Now().Add(timeout)
+		if stream, ok := in.(*os.File); ok {
+			_ = stream.SetWriteDeadline(deadline)
+		}
+		if _, err := io.WriteString(in, request); err != nil {
+			return "", err
+		}
+		if stream, ok := out.(*os.File); ok {
+			_ = stream.SetReadDeadline(deadline)
+		}
+		line, err := reader.ReadString('\n')
+		return strings.TrimSpace(line), err
+	}
+	ready, err := exchange(cfg.Text+"END\n", 90*time.Second)
+	if err != nil || ready != "ready" {
+		return nil, errors.Join(errors.New("WireGuard could not start, check administrator access, kernel support and routes"), closeSession())
+	}
+	cfg.Text = ""
+	status := func() (State, error) {
+		line, err := exchange("status\n", 5*time.Second)
+		if err != nil {
+			return State{}, errors.New("cannot read the session handshake")
+		}
+		return readState(cfg, cfg.localKey, line)
+	}
+	return &Session{stop: closeSession, status: status}, nil
 }
 
 func (q query) elevated(stdin string, capture bool, exe string, args ...string) (string, error) {

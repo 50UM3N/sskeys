@@ -20,7 +20,9 @@ flowchart TD
     Manage --> Git[github.go and optional local Git]
     Menu --> Panel[connection.go]
     Panel --> Files
+    Panel -->|Confirmed installation| Tools[Native package manager or Windows Installer]
     Panel --> VPN
+    VPN --> Session[Foreground Unix helper or manual Windows service]
     CLI --> Release[distribution.go]
     Release -->|check-update| GH[Public GitHub release metadata]
 ```
@@ -30,6 +32,26 @@ The Go module builds a single executable. The program resolves its home director
 For `sskeys server`, the program collects and validates login settings, locks the local state, re-reads it and generates a new Ed25519 pair with the Go standard library. The [SSH package](https://pkg.go.dev/golang.org/x/crypto/ssh) produces OpenSSH files. The program saves the metadata and renders the active aliases. See [file semantics](design.md).
 
 The menu and `sskeys status` share `overview`. It reads the inventory and checks the managed OpenSSH block with `sshconfig.Current`. Its optional `vpn.StatusQuiet` request never prompts for elevation. A failed VPN check leaves local actions available. Per-key file checks run when listing or choosing keys and in the detailed status report.
+
+`app.execute` spans all menu actions. A connection started with **7 → C** returns a `vpn.Session` to the app. Its status and close functions stay with the process. Direct commands hold a new session open at a final prompt. Only a successful start grants ownership for automatic teardown.
+
+```mermaid
+flowchart TD
+    A[Review saved profile] --> B{Connect confirmed?}
+    B -->|No| L[Local actions]
+    B -->|Yes| C{Tools ready?}
+    C -->|No| D{Approve installer?}
+    D -->|No| L
+    D -->|Yes| E[Install and recheck]
+    E -->|Unavailable| L
+    C -->|Yes| F[Recheck profile and existing tunnel]
+    E -->|Ready| F
+    F -->|Already in use| L
+    F -->|Started| G[Wait for handshake]
+    G -->|Connected| H[Menu or foreground wait]
+    H -->|Quit or disconnect| I[Close owned session]
+    G -->|Failure| I
+```
 
 Direct commands bypass menu selection. Both paths resolve an active alias through `withKey`. The `export` path uses `publicLine` and emits a dedicated JSON shape, with no need for a remote service or access token.
 

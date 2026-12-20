@@ -6,7 +6,11 @@ Creation reserves both key paths exclusively. A per-user file lock serializes ch
 
 The VPN panel checks only the named tunnel and verifies the local and peer public identities. A successful handshake within three minutes counts as recent. After a connection request the CLI polls for up to twelve seconds. The profile gets [PersistentKeepalive](https://www.wireguard.com/quickstart/#nat-and-firewall-traversal-persistence) of 25 seconds when omitted. Explicit values, including zero, are preserved. An idle peer with keepalive disabled may need traffic before the first handshake.
 
-Linux uses `wg-quick`, macOS uses its [utun name mapping](https://git.zx2c4.com/wireguard-tools/tree/src/wg-quick/darwin.bash), and Windows uses the [WireGuard tunnel service](https://github.com/WireGuard/wireguard-windows/blob/master/docs/enterprise.md). Windows waits for service removal before allowing profile replacement.
+The panel lists missing tools and offers installation during Connect. The input loop repeats a paste only on a parsing error. An installer failure returns to the saved profile. Before starting, `vpn.Start` re-reads the canonical file and compares it with the preview the operator approved.
+
+On Linux and macOS, `internal/vpn/session.sh` is embedded in the executable. One privileged helper reads the canonical profile up to an `END` line into a mode 0600 temporary file. The parent keeps the pipe open and requests handshake timestamps. End of input triggers `wg-quick down` and removes the temporary file. The helper verifies the interface, both public keys and, when available, the Linux interface index or macOS [utun name mapping](https://git.zx2c4.com/wireguard-tools/tree/src/wg-quick/darwin.bash). Cleanup works after the sudo authorization cache expires.
+
+Windows creates a manual-start [WireGuard tunnel service](https://github.com/WireGuard/wireguard-windows/blob/master/docs/enterprise.md). The process holds the service handle through shutdown and uses it to stop and delete that instance. Existing services block a new start. Explicit disconnect can also remove a matching service from an older release.
 
 ## Menu and status
 

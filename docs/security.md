@@ -11,6 +11,13 @@
 - `sskeys export` checks the public key against the recorded SHA-256 fingerprint and rebuilds the public line. It excludes the original comment, file paths, passphrases, private key data and VPN settings. The export still identifies the alias, login and destination or repository. Share it only with a trusted recipient. Compare the received fingerprint with `sskeys show` on the originating device.
 - Launchers and release digests share the same trust source. Review scripts before running them. An explicit update check contacts GitHub and sends no inventory or key material.
 
+## WireGuard session
+
+- Setup checks local executables in known directories. A native terminal and separate consent are required for installation. A profile can request DNS and routing support. It cannot choose a command, repository or installer argument. Unix uses the system's configured repositories and Homebrew runs as the logged-in user. Only trust a package installation whose directories and repositories you control.
+- Windows uses the [official packages](https://download.wireguard.com/windows-client/) for version 1.1.1. Before running the system installer, the CLI checks a pinned SHA-256 for the machine architecture, stages the verified bytes under Program Files and sets [DO_NOT_LAUNCH](https://git.zx2c4.com/wireguard-windows/tree/docs/enterprise.md). A missing or changed download stops setup. Check updated pins against the [Microsoft package manifest](https://github.com/microsoft/winget-pkgs/tree/master/manifests/w/WireGuard/WireGuard) before releasing a new installer version.
+- The CLI closes only the tunnel it started on quit, end of input, handled termination signals or handshake failure. A pre-existing tunnel stays under its original owner's control. An explicit **Disconnect** checks that a matching profile is present.
+- A power loss, forced kill or OS shutdown can prevent cleanup. On Windows a stopped or running service can remain. Check **7 → S** and disconnect a matching leftover tunnel with **7 → D**. Installed software, the saved profile and any VPN applications opened independently stay in place.
+
 ## Recovery
 
 - `sskeys backup` creates a new private file with the same file protection as the key inventory. Its public metadata includes the signed SSH destination. The CLI never uploads files. Only transfer a backup to storage you trust.

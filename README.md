@@ -60,13 +60,19 @@ Run `sskeys version` to see the current build. `sskeys check-update` explicitly 
 
 ## First connection
 
-1. Install [WireGuard for Windows](https://www.wireguard.com/install/) in its usual Program Files location, [wireguard-tools for macOS](https://formulae.brew.sh/formula/wireguard-tools) with `brew install wireguard-tools`, or your Linux distribution's WireGuard tools with `wg` and `wg-quick`. On Linux, a profile with DNS servers may also need `resolvconf`.
-2. Open **7  WireGuard** in the menu or run `sskeys vpn setup`. Use one trusted client profile per machine. In a native terminal the paste is hidden. Enter `END` on a line by itself.
-3. Review the endpoint, routes and DNS servers before saving and connecting. A default route can interrupt the SSH session you are using. Windows tunnel changes require an Administrator terminal. On Unix, run the CLI as yourself and authorize the WireGuard step with sudo.
-4. Run `sskeys vpn status` to check the latest handshake. The panel offers a replacement profile if the peer stops responding. An old handshake can also mean the peer is idle or offline. The CLI has no central service to confirm expiry.
-5. Run `sskeys vpn down` when finished. The Windows tunnel service can persist across reboots. Skipping the panel leaves existing connections alone.
+1. Open **7  WireGuard**. With an existing profile choose **C  Connect**. Otherwise paste one trusted client profile, enter `END` on a separate line and confirm saving. A native terminal hides the paste.
+2. Check the endpoint, routes and DNS. A default route can interrupt a remote SSH session. Confirm **Connect until you exit sskeys?**
+3. If tools are missing, review the installer and packages. Approve installation to continue in the same session. You can decline and keep working locally. To retry after a failed installation, choose **7 → C**. The saved profile stays in place.
+4. Wait for **Connected**. Keep the menu open while using the VPN in another terminal or browser. **7 → S** shows the last handshake. An old handshake alone cannot establish expiry.
+5. Choose **7 → D** to disconnect and stay in the menu, or **0** to quit and disconnect. The saved profile and installed tools remain available for next time.
 
-`sskeys vpn setup` imports or replaces a profile. `sskeys vpn up` connects using the saved profile. A handshake timeout leaves the tunnel available for inspection. Check the routes and use `sskeys vpn down` if the tunnel is no longer needed.
+| System | Automatic setup after confirmation |
+| --- | --- |
+| Linux | Uses apt, dnf, pacman, zypper or apk for missing tools and profile-specific helpers. Run as yourself with sudo available. The system needs WireGuard support. |
+| macOS | Uses existing [Homebrew](https://formulae.brew.sh/formula/wireguard-tools) or [MacPorts](https://ports.macports.org/port/wireguard-tools/). Run as yourself and authorize the tunnel with sudo. |
+| Windows | Open sskeys as Administrator for VPN actions. It verifies the official x64 or ARM64 [WireGuard installer](https://download.wireguard.com/windows-client/) before installing without launching the tray application. |
+
+For direct use, `sskeys vpn up` stays open until Enter, Ctrl+C or end of input. `sskeys vpn setup` imports or replaces a profile. `sskeys vpn status` is read-only. A failed handshake closes a newly started tunnel. If a previous version left a tunnel running, inspect it and use **Disconnect** or `sskeys vpn down` to remove it explicitly. For forced shutdowns see [cleanup limitations](docs/security.md#wireguard-session).
 
 ## Server login
 

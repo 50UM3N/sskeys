@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,35 @@ import (
 )
 
 var errCancelled = errors.New("cancelled")
+
+// terminalInput lets an exit signal interrupt a blocked prompt on all three
+// platforms. At most one read is pending. Cancellation ends this invocation
+// and never hands the buffered reader to another prompt.
+type terminalInput struct{ context.Context }
+
+func (r terminalInput) Read(p []byte) (int, error) {
+	if err := r.Err(); err != nil {
+		return 0, err
+	}
+	type result struct {
+		n   int
+		err error
+	}
+	done := make(chan result, 1)
+	buf := make([]byte, len(p))
+	go func() {
+		n, err := os.Stdin.Read(buf)
+		done <- result{n, err}
+	}()
+	select {
+	case <-r.Done():
+		return 0, r.Err()
+	case read := <-done:
+		copy(p, buf[:read.n])
+		clear(buf)
+		return read.n, read.err
+	}
+}
 
 // prompt keeps redirected transcripts readable even when the input is a pipe.
 func (a *app) prompt(label string) {

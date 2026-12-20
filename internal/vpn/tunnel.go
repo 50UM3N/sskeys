@@ -36,24 +36,56 @@ func StatusQuiet(path string) (State, error) {
 }
 
 func (q query) status(path string) (State, error) {
-	cfg, err := load(path)
+	cfg, err := Load(path)
 	if err != nil {
 		return State{}, err
 	}
 	return q.inspect(path, cfg)
 }
 
-// Up starts the saved tunnel. Call Status to check for a handshake afterwards.
-func Up(path string) error {
+// Session is issued only for a tunnel created by this invocation. An
+// existing tunnel is never adopted, even if its keys happen to match.
+type Session struct {
+	status func() (State, error)
+	stop   func() error
+}
+
+func (s *Session) Status() (State, error) { return s.status() }
+func (s *Session) Close() error           { return s.stop() }
+
+// Start rechecks both the saved file and the OS before changing anything.
+func Start(path string, preview Config) (*Session, error) {
 	if err := canStart(); err != nil {
-		return err
+		return nil, err
 	}
-	return change(path, true)
+	cfg, err := Load(path)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Text != preview.Text {
+		return nil, errors.New("profile changed after confirmation, review the new routes before connecting")
+	}
+	state, err := (query{}).inspect(path, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if state.Up || state.Installed {
+		return nil, errors.New("an sskeys tunnel or service already exists, leaving it unchanged")
+	}
+	return startSession(path, cfg)
 }
 
 // Down only stops the tunnel matching both the local key and the saved peer.
 func Down(path string) error {
-	return change(path, false)
+	cfg, err := Load(path)
+	if err != nil {
+		return err
+	}
+	state, err := (query{}).inspect(path, cfg)
+	if err != nil || !state.Up && !state.Installed {
+		return err
+	}
+	return stopTunnel(path, cfg)
 }
 
 // CanReplace is for recovery from an unreadable profile. No profile data
@@ -72,20 +104,9 @@ func CanReplace(path string) error {
 	return nil
 }
 
-func change(path string, up bool) error {
-	cfg, err := load(path)
-	if err != nil {
-		return err
-	}
-	state, err := (query{}).inspect(path, cfg)
-	if err != nil || (up && state.Up) || (!up && !state.Up && !state.Installed) {
-		return err
-	}
-	return switchTunnel(path, cfg, up)
-}
-
-// load checks the saved file again before either up or down can execute.
-func load(path string) (Config, error) {
+// Load accepts only a regular, canonical saved profile. Both preview and the
+// final tunnel operation use these checks, even after a long installation.
+func Load(path string) (Config, error) {
 	if !filepath.IsAbs(path) || filepath.Base(path) != tunnel+".conf" {
 		return Config{}, errors.New("expected an absolute path to sskeys.conf")
 	}
