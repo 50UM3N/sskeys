@@ -1,0 +1,83 @@
+name: Test and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Smoke test the native CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          go build -o sskeys-ci.exe .
+          ./sskeys-ci.exe --version
+          ./sskeys-ci.exe --help
+          export HOME="$(mktemp -d)"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export USERPROFILE="$(cygpath -w "$HOME")"
+          fi
+          printf 'demo\n192.0.2.12\nrunner\n2222\n\n\ny\n' | ./sskeys-ci.exe --local server
+          printf 'https://github.com/example/project\n\nn\n\ny\n' | ./sskeys-ci.exe --local github
+          ./sskeys-ci.exe list | grep -F 'example/project'
+          ./sskeys-ci.exe show demo | grep -F 'ssh demo'
+          ./sskeys-ci.exe sync
+          printf 'y\n' | ./sskeys-ci.exe archive demo
+          ./sskeys-ci.exe list | grep -F 'archived'
+      - if: runner.os == 'Linux'
+        run: shellcheck run.sh
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: Build standalone binaries
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          mkdir dist
+          for os in linux darwin windows; do
+            for arch in amd64 arm64; do
+              asset="sskeys-$os-$arch"
+              if [[ "$os" == windows ]]; then asset+=.exe; fi
+              GOOS="$os" GOARCH="$arch" go build -trimpath \
+                -ldflags "-s -w -X main.version=$tag" -o "dist/$asset" .
+            done
+          done
+          (cd dist && sha256sum sskeys-* > checksums.txt)
+      - name: Publish the tag and its assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes

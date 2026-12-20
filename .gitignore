@@ -1,0 +1,9 @@
+/sskeys
+/sskeys.exe
+/dist/
+/build/
+/.sskeys/
+*.conf
+*.pem
+*.pub
+keys.json
