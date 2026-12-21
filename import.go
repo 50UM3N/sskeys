@@ -44,6 +44,11 @@ func (a *app) importSource() ([]byte, error) {
 	default:
 		return nil, errors.New("choose 1 or 2")
 	}
+	return singlePrivateKey(raw)
+}
+
+// singlePrivateKey rejects ambiguous input for both manual and setup imports.
+func singlePrivateKey(raw []byte) ([]byte, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) <= 32768 && bytes.HasPrefix(trimmed, []byte("-----BEGIN ")) && bytes.Count(trimmed, []byte("-----BEGIN ")) == 1 {
 		block, rest := pem.Decode(trimmed)

@@ -18,6 +18,7 @@ import (
 // Host describes one local SSH alias. IdentityFile is an absolute filesystem path.
 type Host struct {
 	DefaultGitHub                                  bool
+	Fallback                                       bool
 	Alias, HostName, User, IdentityFile, ProxyJump string
 	Port                                           int
 }
@@ -104,8 +105,12 @@ func Validate(h Host) error {
 			return err
 		}
 	}
-	path := filepath.ToSlash(h.IdentityFile)
-	if !filepath.IsAbs(h.IdentityFile) || strings.ContainsAny(path, "\\\"%$") || strings.IndexFunc(path, unicode.IsControl) >= 0 {
+	return validateIdentity(h.IdentityFile)
+}
+
+func validateIdentity(file string) error {
+	path := filepath.ToSlash(file)
+	if !filepath.IsAbs(file) || strings.ContainsAny(path, "\\\"%$") || strings.IndexFunc(path, unicode.IsControl) >= 0 {
 		return errors.New("the private key needs an absolute path without quotes, control characters, percent signs or dollar signs")
 	}
 	return nil
@@ -135,8 +140,8 @@ func unmanaged(config string) (string, error) {
 	return "", errors.New("ambiguous sskeys markers in SSH config, expected one complete block at the top")
 }
 
-// checkJumps walks each known alias once. An external jump alias is allowed.
-func checkJumps(jumps map[string]string) error {
+// CheckJumps walks a lower-case alias map once. An external jump alias is allowed.
+func CheckJumps(jumps map[string]string) error {
 	visited := make(map[string]string)
 	for start := range jumps {
 		for via := start; via != ""; via = jumps[via] {
@@ -162,8 +167,20 @@ func render(config string, hosts []Host) (string, error) {
 	}
 	jumps := make(map[string]string, len(hosts))
 	var block strings.Builder
+	var fallback string
+	exclude := []string{"!github.com", "!ssh.github.com"}
 	fmt.Fprintln(&block, begin)
 	for _, h := range hosts {
+		if h.Fallback {
+			if err := validateIdentity(h.IdentityFile); err != nil {
+				return "", err
+			}
+			if fallback != "" {
+				return "", errors.New("choose one default SSH key")
+			}
+			fallback = filepath.ToSlash(h.IdentityFile)
+			continue
+		}
 		if err := Validate(h); err != nil {
 			return "", err
 		}
@@ -180,24 +197,35 @@ func render(config string, hosts []Host) (string, error) {
 			return "", fmt.Errorf("duplicate SSH alias %q", h.Alias)
 		}
 		jumps[id] = strings.ToLower(h.ProxyJump)
+		exclude = append(exclude, "!"+h.Alias)
 		fmt.Fprintf(&block, "Host %s\n    HostName %s\n    User %s\n    Port %d\n", names, h.HostName, h.User, h.Port)
 		fmt.Fprintf(&block, "    IdentityFile \"%s\"\n    IdentitiesOnly yes\n    ControlPath none\n", filepath.ToSlash(h.IdentityFile))
 		if h.ProxyJump != "" {
 			fmt.Fprintf(&block, "    ProxyJump %s\n", h.ProxyJump)
 		}
 	}
-	if err := checkJumps(jumps); err != nil {
+	if err := CheckJumps(jumps); err != nil {
 		return "", err
 	}
 	for line := range strings.SplitSeq(rest, "\n") {
 		if match := hostDirective.FindStringSubmatch(line); match != nil {
 			args, _, _ := strings.Cut(match[1], "#")
 			for _, pattern := range strings.Fields(strings.ReplaceAll(args, "\"", "")) {
+				if validAlias(pattern) {
+					exclude = append(exclude, "!"+pattern)
+				}
 				if _, exists := jumps[strings.ToLower(pattern)]; exists {
 					return "", fmt.Errorf("SSH alias %q already exists outside the sskeys block, choose another name", pattern)
 				}
 			}
 		}
+	}
+	if fallback != "" {
+		patterns := strings.Join(exclude, " ")
+		if len(patterns) > 8192 {
+			return "", errors.New("too many aliases to safely configure a default identity")
+		}
+		fmt.Fprintf(&block, "Host * %s\n    IdentityFile \"%s\"\n", patterns, fallback)
 	}
 	fmt.Fprintln(&block, "Host *")
 	fmt.Fprintln(&block, end)

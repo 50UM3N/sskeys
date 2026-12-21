@@ -72,16 +72,37 @@ func (a *app) changeChecks(change func(*checkBook)) error {
 }
 
 func (a *app) recordCheck(k record, target, status string, at time.Time) error {
+	if target == "" {
+		return errors.New("cannot record a check without a complete route")
+	}
 	return a.changeChecks(func(b *checkBook) {
-		items := b.History[k.Fingerprint]
+		items := b.History[k.checkID()]
+		if len(items) == 0 {
+			for _, old := range b.History[k.Fingerprint] {
+				if old.Target == target {
+					items = append(items, old)
+				}
+			}
+		}
 		entry := checkEntry{target, status, at.UTC().Truncate(time.Millisecond)}
-		b.History[k.Fingerprint] = append([]checkEntry{entry}, items[:min(len(items), 19)]...)
+		b.History[k.checkID()] = append([]checkEntry{entry}, items[:min(len(items), 19)]...)
 	})
 }
 
+func (k record) checkID() string { return k.Fingerprint + ":" + k.Alias }
+
+// Legacy history used one fingerprint per key. Only a matching route can
+// promote an old observation to a current verification.
+func (b checkBook) historyFor(k record) []checkEntry {
+	if list, ok := b.History[k.checkID()]; ok {
+		return list
+	}
+	return b.History[k.Fingerprint]
+}
+
 func (b checkBook) last(db inventory, k record) checkEntry {
-	items := b.History[k.Fingerprint]
-	if len(items) > 0 && items[0].Target == db.checkTarget(k) {
+	items := b.historyFor(k)
+	if len(items) > 0 && items[0].Target != "" && items[0].Target == db.checkTarget(k) {
 		return items[0]
 	}
 	return checkEntry{}
@@ -142,8 +163,11 @@ func (a *app) checkMenu() error {
 			return err
 		}
 		count := 0
-		for _, k := range db.Keys {
-			for _, item := range b.History[k.Fingerprint] {
+		for _, k := range db.allTargets() {
+			for _, item := range b.historyFor(k) {
+				if b.History[k.checkID()] == nil && item.Target != db.checkTarget(k) {
+					continue
+				}
 				label := checkLabels[item.Status]
 				if item.Target != db.checkTarget(k) {
 					label += " (previous settings)"
@@ -187,7 +211,7 @@ func (a *app) startChecks() {
 	ctx, cancel := context.WithTimeout(a.ctx, 4*time.Second)
 	defer cancel()
 	run.ctx = ctx
-	for _, k := range db.Keys {
+	for _, k := range db.allTargets() {
 		if ctx.Err() != nil {
 			return
 		}

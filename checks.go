@@ -141,7 +141,7 @@ func (a *app) verifyCommand(alias, repo string) error {
 	}
 	if alias == "--all" {
 		failed, count := 0, 0
-		for _, k := range db.Keys {
+		for _, k := range db.allTargets() {
 			if k.Archived || k.Purpose == "local" {
 				continue
 			}
@@ -160,11 +160,10 @@ func (a *app) verifyCommand(alias, repo string) error {
 		}
 		return nil
 	}
-	i := db.find(alias)
-	if i < 0 {
+	k, ok := db.lookup(alias)
+	if !ok {
 		return errors.New("choose an active SSH alias")
 	}
-	k := db.Keys[i]
 	if repo != "" {
 		if k.Purpose != "github-account" {
 			return errors.New("repository tests require a GitHub account key")
@@ -242,17 +241,17 @@ func (db inventory) jumpRoute(k record) ([]record, error) {
 	if k.Jump == "" {
 		return nil, nil
 	}
-	seen := map[string]bool{k.Fingerprint: true}
+	seen := map[string]bool{strings.ToLower(k.Alias): true}
 	for next := k.Jump; next != ""; {
-		i := db.find(next)
-		if i < 0 || db.Keys[i].Purpose != "server" {
+		jump, ok := db.lookup(next)
+		if !ok || jump.Purpose != "server" {
 			return nil, errors.New("verification needs a managed server key for jump " + next)
 		}
-		jump := db.Keys[i]
-		if seen[jump.Fingerprint] || len(route) >= 8 {
+		id := strings.ToLower(jump.Alias)
+		if seen[id] || len(route) >= 8 {
 			return nil, errors.New("cyclic or excessive jump chain")
 		}
-		seen[jump.Fingerprint] = true
+		seen[id] = true
 		route = append(route, jump)
 		next = jump.Jump
 	}
@@ -266,7 +265,7 @@ func (db inventory) checkTarget(k record) string {
 	if err != nil {
 		return ""
 	}
-	hash := settingsHash(k)
+	hash := settingsHash(k.project(k.destination()))
 	for _, jump := range route {
 		hash = digest([]byte(hash + settingsHash(jump)))
 	}

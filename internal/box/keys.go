@@ -13,22 +13,38 @@ import (
 // Key is a public inventory row. Version advances with public or private
 // changes. VaultID identifies only the current account's encrypted copy.
 type Key struct {
-	ID                   string `json:"id"`
-	Version              int    `json:"version"`
-	PublicKey            string `json:"publicKey"`
-	Fingerprint          string `json:"fingerprint"`
-	Alias                string `json:"alias"`
-	Purpose              string `json:"purpose"`
-	Host                 string `json:"host"`
-	User                 string `json:"user"`
-	Port                 int    `json:"port"`
-	ProxyJump            string `json:"proxyJump"`
-	Repository           string `json:"repository"`
-	WriteAccessRequested bool   `json:"writeAccessRequested"`
-	Status               string `json:"status"`
-	HasVault             bool   `json:"hasVault"`
-	VaultID              string `json:"vaultId"`
+	ID                   string        `json:"id"`
+	Version              int           `json:"version"`
+	PublicKey            string        `json:"publicKey"`
+	Fingerprint          string        `json:"fingerprint"`
+	Alias                string        `json:"alias"`
+	Purpose              string        `json:"purpose"`
+	Host                 string        `json:"host"`
+	User                 string        `json:"user"`
+	Port                 int           `json:"port"`
+	ProxyJump            string        `json:"proxyJump"`
+	Repository           string        `json:"repository"`
+	WriteAccessRequested bool          `json:"writeAccessRequested"`
+	Status               string        `json:"status"`
+	HasVault             bool          `json:"hasVault"`
+	VaultID              string        `json:"vaultId"`
+	Destinations         []Destination `json:"destinations"`
 }
+
+// Destination carries public settings for another alias of the same key.
+// Write is present even for read-only repositories and absent otherwise.
+type Destination struct {
+	Alias      string `json:"alias"`
+	Purpose    string `json:"purpose"`
+	Host       string `json:"host,omitempty"`
+	User       string `json:"user,omitempty"`
+	Port       int    `json:"port,omitempty"`
+	ProxyJump  string `json:"proxyJump,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	Write      *bool  `json:"writeAccessRequested,omitempty"`
+}
+
+const MaxDestinations = 64
 
 var repository = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}$")
 
@@ -41,7 +57,7 @@ func (k *Key) UnmarshalJSON(data []byte) error {
 		HasVault *bool `json:"hasVault"`
 		Write    *bool `json:"writeAccessRequested"`
 	}{fields: (*fields)(k)}
-	if err := json.Unmarshal(data, &row); err != nil || row.HasVault == nil || k.Purpose == "github" && row.Write == nil {
+	if err := json.Unmarshal(data, &row); err != nil || row.HasVault == nil || k.Destinations == nil || k.Purpose == "github" && row.Write == nil {
 		return errResponse
 	}
 	k.HasVault = *row.HasVault
@@ -52,10 +68,26 @@ func (k *Key) UnmarshalJSON(data []byte) error {
 // validTarget checks display data before a remote row reaches the terminal
 // or the managed SSH config. The public identity must match its fingerprint.
 func (k Key) validTarget() bool {
-	if sshconfig.CheckAlias(k.Alias) != nil || k.Version < 0 || k.Version > 2147483647 {
+	if !k.validFields() || k.Version < 0 || k.Version > 2147483647 || len(k.Destinations) > MaxDestinations || k.Purpose == "local" && len(k.Destinations) > 0 {
 		return false
 	}
 	if _, err := identity(k.PublicKey, k.Fingerprint); err != nil {
+		return false
+	}
+	names := map[string]bool{strings.ToLower(k.Alias): true}
+	for _, d := range k.Destinations {
+		name := strings.ToLower(d.Alias)
+		item := Key{Alias: d.Alias, Purpose: d.Purpose, Host: d.Host, User: d.User, Port: d.Port, ProxyJump: d.ProxyJump, Repository: d.Repository, WriteAccessRequested: d.Write != nil && *d.Write}
+		if names[name] || d.Purpose == "local" || (d.Purpose == "github") != (d.Write != nil) || !item.validFields() {
+			return false
+		}
+		names[name] = true
+	}
+	return true
+}
+
+func (k Key) validFields() bool {
+	if sshconfig.CheckAlias(k.Alias) != nil {
 		return false
 	}
 	switch k.Purpose {
@@ -106,20 +138,24 @@ func (c *Client) Save(ctx context.Context, k Key, secret *Secret) (id string, ve
 	if k.Purpose == "github" && k.Host == "github.com" && k.User == "git" && k.Port == 22 {
 		k.Host, k.User, k.Port = "", "", 0
 	}
+	if k.Destinations == nil {
+		k.Destinations = []Destination{}
+	}
 	if !k.validTarget() || k.Status != "" && k.Status != "pending" && k.Status != "installed" && k.Status != "archived" {
 		return "", 0, "", errResponse
 	}
 	body := struct {
 		backup.Entry
-		Version  int     `json:"version"`
-		Archived bool    `json:"archived"`
-		Secret   *Secret `json:"secret,omitempty"`
+		Destinations []Destination `json:"destinations"`
+		Version      int           `json:"version"`
+		Archived     bool          `json:"archived"`
+		Secret       *Secret       `json:"secret,omitempty"`
 	}{
 		Entry: backup.Entry{
 			PublicKey: k.PublicKey, Alias: k.Alias, Purpose: k.Purpose, Host: k.Host, User: k.User,
 			Port: k.Port, ProxyJump: k.ProxyJump, Repository: k.Repository,
 		},
-		Version: k.Version, Archived: k.Status == "archived", Secret: secret,
+		Destinations: k.Destinations, Version: k.Version, Archived: k.Status == "archived", Secret: secret,
 	}
 	if k.Purpose == "github" {
 		body.Write = &k.WriteAccessRequested

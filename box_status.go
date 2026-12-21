@@ -93,7 +93,7 @@ func (a *app) refreshBox(resume bool) {
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 	defer cancel()
-	if a.client != nil && (!s.sameAccount(a.server) || s.TokenID != a.server.TokenID) {
+	if a.client != nil && !s.sameGrant(a.server) {
 		a.signOut()
 	}
 	if a.client != nil && time.Now().Before(a.client.ExpiresAt) {
@@ -105,8 +105,8 @@ func (a *app) refreshBox(resume bool) {
 	if err != nil {
 		return
 	}
-	if resume && !a.signedOut && s.Credential != "" && a.client == nil {
-		token, e := s.savedToken(client.CAHash)
+	if resume && !a.signedOut && s.Credential != "" && !s.lockedToken() && a.client == nil {
+		token, e := s.systemToken(client.CAHash)
 		if e == nil {
 			defer clear(token)
 			e = a.resume(ctx, client, s, token)
@@ -177,11 +177,17 @@ func (a *app) printBox() {
 			state = "Session unverified"
 		}
 		field("Account", paint(bold, c.LoginName)+"   "+c.Scope+"   "+state)
-		field("App token", remaining(c.TokenExpiresAt))
-	} else if a.health.problem != nil && a.health.apiVersion != "" {
-		field("Account", paint(caution, "Sign in required")+"   O → 3  Enter token")
+		storage := a.server.tokenStorage()
+		if a.server.Credential == "" {
+			storage += "   O → K  Save"
+		}
+		field("App token", storage+"   "+remaining(c.TokenExpiresAt))
 	} else if a.client != nil {
 		field("Account", "Session expired   O → 6  Reconnect")
+	} else if s.lockedToken() {
+		field("App token", "Encrypted locally   Locked   O → 6  Unlock")
+	} else if a.health.problem != nil && a.health.apiVersion != "" {
+		field("Account", paint(caution, "Sign in required")+"   O → 3  Enter token")
 	} else if s.Credential != "" {
 		field("Account", "Signed out   O → 6  Resume")
 	} else {

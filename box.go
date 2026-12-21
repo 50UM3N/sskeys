@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-
 	"strings"
 	"time"
 
@@ -36,14 +35,15 @@ type boxSettings struct {
 }
 
 type syncMark struct {
-	Reported string `json:"reported,omitempty"`
-	ID       string `json:"id"`
-	VaultID  string `json:"vaultId"`
-	Metadata string `json:"metadata"`
-	File     string `json:"file"`
+	Reported string            `json:"reported,omitempty"`
+	Reports  map[string]string `json:"reports,omitempty"`
+	ID       string            `json:"id"`
+	VaultID  string            `json:"vaultId"`
+	Metadata string            `json:"metadata"`
+	File     string            `json:"file"`
 }
 
-var credentialPattern = regexp.MustCompile("^[0-9a-f]{64}$")
+var credentialPattern = regexp.MustCompile("^(locked-)?[0-9a-f]{64}$")
 var boxLogin = regexp.MustCompile("^[a-z][a-z0-9_-]{1,31}$")
 
 func (s boxSettings) endpoint() string {
@@ -52,6 +52,11 @@ func (s boxSettings) endpoint() string {
 
 func (s boxSettings) sameAccount(other boxSettings) bool {
 	return s.UserID != "" && s.UserID == other.UserID && s.IP == other.IP && s.Port == other.Port && s.CA == other.CA
+}
+
+// A logout or token replacement in another process invalidates cached access.
+func (s boxSettings) sameGrant(other boxSettings) bool {
+	return s.sameAccount(other) && s.TokenID == other.TokenID && s.Credential == other.Credential
 }
 
 func checkBoxIP(text string) error {
@@ -71,10 +76,11 @@ func (a *app) boxSettings() (boxSettings, error) {
 	if err != nil {
 		return s, err
 	}
-	if json.Unmarshal(raw, &s) != nil || (s.IP == "" && !s.Offline) || (s.IP != "" &&
-		(checkBoxIP(s.IP) != nil || sshconfig.CheckPort(s.Port) != nil || (s.Login != "" || s.UserID != "") && (!boxLogin.MatchString(s.Login) || s.UserID == "") ||
-			s.Credential != "" && (!credentialPattern.MatchString(s.Credential) || s.TokenID == "" || s.UserID == "") ||
-			s.CA != "" && !filepath.IsAbs(s.CA))) {
+	if json.Unmarshal(raw, &s) != nil || (s.IP == "" && !s.Offline) ||
+		s.Credential != "" && (!credentialPattern.MatchString(s.Credential) || s.IP == "" || s.TokenID == "" || s.UserID == "") ||
+		(s.IP != "" &&
+			(checkBoxIP(s.IP) != nil || sshconfig.CheckPort(s.Port) != nil || (s.Login != "" || s.UserID != "") && (!boxLogin.MatchString(s.Login) || s.UserID == "") ||
+				s.CA != "" && !filepath.IsAbs(s.CA))) {
 		return boxSettings{}, errors.New("invalid Box preferences, choose Configure to enter the server again")
 	}
 	return s, nil
@@ -89,13 +95,21 @@ func (a *app) writeBox(s boxSettings) error {
 	return private.Write(filepath.Join(a.dir, "box.json"), append(data, '\n'))
 }
 
-func (a *app) selectBox(s boxSettings, client *box.Client) error {
+// selectBox commits a new token reference before removing the previous one.
+// A login may wait for approval, so check whether a different process
+// changed the selected grant or signed out while the user was waiting.
+func (a *app) selectBox(s boxSettings, client *box.Client, expected *boxSettings) error {
 	lock, err := a.lock()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	previous, _ := a.boxSettings()
+	previous, loadErr := a.boxSettings()
+	if expected != nil && (loadErr != nil || previous.endpoint() != expected.endpoint() ||
+		previous.CA != expected.CA || previous.UserID != expected.UserID || previous.TokenID != expected.TokenID ||
+		previous.Credential != expected.Credential || previous.Offline != expected.Offline) {
+		return errors.New("Box settings changed during sign-in, reconnect to continue")
+	}
 	s.Marks = nil
 	s.LastSync = time.Time{}
 	if previous.UserID != "" && previous.UserID == s.UserID && previous.endpoint() == s.endpoint() {
@@ -105,11 +119,13 @@ func (a *app) selectBox(s boxSettings, client *box.Client) error {
 		return err
 	}
 	if previous.Credential != s.Credential {
-		if e := previous.removeToken(); e != nil {
+		if e := a.removeToken(previous); e != nil {
 			fmt.Fprintln(os.Stderr, e)
 		}
 	}
-	a.signOut()
+	if client == nil || client != a.client {
+		a.signOut()
+	}
 	a.server, a.client = s, client
 	return nil
 }
@@ -158,6 +174,8 @@ func (a *app) boxAction(action string) (result error) {
 		return a.connectBox(true)
 	case "login":
 		return a.connectBox(false)
+	case "store":
+		return a.storeCurrentToken()
 	case "offline", "logout":
 		s, err := a.boxSettings()
 		if err != nil {
@@ -176,7 +194,7 @@ func (a *app) boxAction(action string) (result error) {
 			s.Offline = true
 			fmt.Println("  Offline mode saved. Reconnect in Box settings to resume.")
 		}
-		return a.selectBox(s, nil)
+		return a.selectBox(s, nil, nil)
 	case "backup", "restore", "sync", "migrate", "list":
 	default:
 		return errors.New("run sskeys --help for Box commands")
@@ -197,7 +215,7 @@ func (a *app) boxAction(action string) (result error) {
 	if action == "migrate" {
 		return a.migrateBox()
 	}
-	return a.transfer(action, "", nil)
+	return a.transfer(action, nil, nil)
 }
 
 // A replacement Box can reject migration while the selected Box remains
@@ -233,12 +251,13 @@ var connectionItems = []menuAction{
 	{"3", "token", "Enter an app token"},
 	{"4", "check", "Run diagnostics"},
 	{"5", "logout", "Sign out & forget"},
-	{"6", "login", "Resume sign-in"},
+	{"6", "login", "Unlock / resume"},
 	{"L", "list", "Box inventory"},
 	{"B", "backup", "Back up keys"},
 	{"R", "restore", "Restore keys"},
 	{"S", "sync", "Compare & sync"},
 	{"M", "migrate", "Move to new Box"},
+	{"K", "store", "Save current token"},
 	{"W", "security", "Open Box Security"},
 	{"F", "offline", "Work offline"},
 	{"0", "back", "Back"},
@@ -292,7 +311,7 @@ func (a *app) boxMenu() error {
 // offerUpload runs after the local commit has released its lock. A failed
 // connection or declined upload cannot turn a local success into data loss.
 func (a *app) offerUpload(k record, pass []byte) {
-	if a.localOnly || !a.tty || a.signedOut || errors.Is(a.health.problem, box.ErrUpgrade) ||
+	if k.Sync == syncLocal || a.localOnly || !a.tty || a.signedOut || errors.Is(a.health.problem, box.ErrUpgrade) ||
 		a.client != nil && a.client.Scope != "full" && a.client.Scope != "backup" {
 		return
 	}
@@ -313,7 +332,7 @@ func (a *app) offerUpload(k record, pass []byte) {
 		} else if a.client.Scope != "backup" && a.client.Scope != "full" {
 			err = box.ErrScope
 		} else {
-			err = a.transfer("backup", k.Fingerprint, pass)
+			err = a.transfer("backup", map[string]bool{k.Fingerprint: true}, pass)
 		}
 		a.dropEndedSession(err)
 	}

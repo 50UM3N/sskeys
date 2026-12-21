@@ -168,6 +168,9 @@ func (a *app) setup(k record, commands bool) error {
 }
 
 func (a *app) commands(k record) {
+	if k.Unmanaged {
+		field("Config", "External alias. Check your SSH config before using it.")
+	}
 	switch k.Purpose {
 	case "local":
 		return
@@ -222,7 +225,9 @@ func (a *app) withKey(cmd string, args []string) error {
 	if idx < 0 {
 		return errors.New("no active key with that alias. Run sskeys list")
 	}
-	k := &db.Keys[idx]
+	parent := &db.Keys[idx]
+	selected := parent.at(args[0])
+	k := &selected
 	switch cmd {
 	case "show":
 		return a.show(*k)
@@ -258,15 +263,25 @@ func (a *app) withKey(cmd string, args []string) error {
 		if err := k.validateTarget(a.dir); err != nil {
 			return err
 		}
+		if err := parent.updateTarget(*k); err != nil {
+			return err
+		}
 	case "archive":
-		for _, other := range db.Keys {
-			if !other.Archived && strings.EqualFold(other.Jump, k.Alias) {
+		for _, other := range db.allTargets() {
+			if !other.Archived && other.Fingerprint != parent.Fingerprint && parent.hasAlias(other.Jump) {
 				return fmt.Errorf("%s still uses this jump host", other.Alias)
 			}
 		}
 		heading("Archive " + k.Alias)
+		if len(parent.Destinations) > 0 {
+			fmt.Println("  This archives the entire identity. Use M to detach one destination.")
+			for _, target := range parent.targets() {
+				field("Alias", target.Alias)
+			}
+		}
 		fmt.Println("  Both key files stay on disk. Revoke access separately on GitHub or the server.")
-		k.Default = false
+		k = parent
+		k.Default, k.DefaultAlias, k.Fallback = false, "", false
 		k.Archived = true
 	case "link":
 		dir := "."

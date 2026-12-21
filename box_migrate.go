@@ -21,16 +21,45 @@ func (a *app) migrateBox() error {
 	if err != nil {
 		return err
 	}
+	db, err := a.load()
+	if err != nil {
+		return err
+	}
+	exclude := make(map[string]bool)
+	for _, k := range db.Keys {
+		if k.Sync == syncLocal {
+			exclude[k.Fingerprint] = true
+		}
+	}
 	var keys []box.Key
 	for _, k := range source {
-		if k.HasVault {
+		if k.HasVault && exclude[k.Fingerprint] {
+			field("Local only", k.Alias+"   Excluded from copy")
+		} else if k.HasVault {
 			keys = append(keys, k)
 		}
 	}
 	if len(keys) == 0 {
-		return errors.New("this account has no encrypted keys to copy")
+		return errors.New("no eligible encrypted keys to copy")
 	}
-	fmt.Printf("  %d keys in your source vault, including archived keys.\n", len(keys))
+	fmt.Printf("  %d eligible keys in your source vault, including archived keys.\n", len(keys))
+	if a.selectBoxKeys || a.tty && len(keys) > 1 {
+		var labels []string
+		for _, key := range keys {
+			labels = append(labels, describe(fromBox(key)))
+		}
+		chosen, err := a.selectRows("Choose identities to copy", labels)
+		if err != nil {
+			return err
+		}
+		picked := keys[:0]
+		for i, key := range keys {
+			if chosen[i] {
+				picked = append(picked, key)
+			}
+		}
+		keys = picked
+	}
 	settings, err := a.configureEndpoint(boxSettings{})
 	if err != nil {
 		return err
@@ -77,6 +106,7 @@ func (a *app) migrateBox() error {
 			}
 		}
 		field("Copy", describe(fromBox(k)))
+		printLinked(fromBox(k))
 		field("Fingerprint", k.Fingerprint)
 		copies = append(copies, k)
 	}
@@ -97,17 +127,29 @@ func (a *app) migrateBox() error {
 	if err := target.CheckCompatibility(a.ctx); err != nil {
 		return fmt.Errorf("replacement Box: %w", err)
 	}
-	failures := 0
+	saved := make(map[string]string, len(copies))
 	for _, k := range copies {
 		if err := a.copyIdentity(k, byID[k.Fingerprint], target); err != nil {
 			if errors.Is(err, box.ErrUpgrade) || errors.Is(err, box.ErrUnauthorized) || errors.Is(err, io.EOF) || a.ctx.Err() != nil {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "  %s   %s\n", k.Alias, err)
-			failures++
 			continue
 		}
-		field("Verified", k.Alias)
+		saved[k.Fingerprint] = settingsHash(fromBox(k))
+	}
+	// A private read-back proves the key was copied. Also verify the
+	// destination lists together, without one inventory request per key.
+	after, err := target.List(a.ctx)
+	if err != nil {
+		return fmt.Errorf("could not verify destination settings: %w", err)
+	}
+	failures := len(copies)
+	for _, k := range after {
+		if expected, ok := saved[k.Fingerprint]; ok && k.HasVault && expected == settingsHash(fromBox(k)) {
+			field("Verified", k.Alias)
+			failures--
+		}
 	}
 	if failures > 0 {
 		return fmt.Errorf("%d of %d keys could not be verified, keep the original Box online", failures, len(copies))

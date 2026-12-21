@@ -1,6 +1,8 @@
 # File and tunnel behavior
 
-Inventory schema 1 records an array named `keys`. Each entry has an alias, purpose, host, user, port, optional jump alias, repository and requested access where applicable, identity filename, public fingerprint, creation time and optional archive flag. A GitHub record for `example/project` targets `git@github.com` on port 22. Its SSH alias determines the repository URL.
+Inventory schema 2 reads existing schema 1 files and records an array named `keys`. Each entry has an alias, purpose, host, user, port, optional jump alias, repository and requested access where applicable, identity filename, public fingerprint, creation time and optional archive flag. A GitHub record for `example/project` targets `git@github.com` on port 22. Its SSH alias determines the repository URL.
+
+One fingerprint owns one pair of files, one primary alias and at most 64 additional destinations. Schema 2 is written on the next inventory change. Sync policy, external alias ownership and SSH defaults are device settings. The shared record includes the full ordered destination list. An empty list is explicit. An absent list fails validation. Each verification report names its destination alias, and each local checkpoint includes the checked target and timestamp.
 
 Creation reserves both key paths exclusively. A per-user file lock serializes changes. The inventory and SSH config are each staged and replaced independently. An SSH write error triggers restoration of the previous inventory and cleanup of the new pair. A process interruption between writes can leave an unindexed pair or stale aliases. Check the files before using `sskeys sync` to regenerate aliases. Sync never contacts a remote host.
 
@@ -14,7 +16,7 @@ Windows creates a manual-start [WireGuard tunnel service](https://github.com/Wir
 
 ## Box protocol and synchronization
 
-The HTTPS catalog at `GET /api/sskeys/catalog` advertises schema version 2. Its `compatibility` object names `apiVersion`, `minCliVersion` and `maxCliVersionExclusive`. Both sides initially accept versions from v2.2.1 inclusive to v2.3.0 exclusive. Each component is canonical decimal with at most nine digits. The CLI's optional `-dev` suffix uses the base version for comparison. The client checks the exact challenge, exchange, session, logout, list, read, save and report methods and paths before sending credentials. A saved CA applies only to the chosen connection.
+The HTTPS catalog at `GET /api/sskeys/catalog` advertises schema version 2. Its `compatibility` object names `apiVersion`, `minCliVersion` and `maxCliVersionExclusive`. For multi-destination records both sides accept versions from v2.3.0 inclusive to v2.4.0 exclusive. Each component is canonical decimal with at most nine digits. The CLI's optional `-dev` suffix uses the base version for comparison. The client checks the exact challenge, exchange, session, logout, list, read, save and report methods and paths before sending credentials. A saved CA applies only to the chosen connection.
 
 Each request carries `X-SSKeys-Version`. The same value appears in the signed exchange. Box returns `X-SSKeys-API-Version` and gives the update direction in `X-SSKeys-Update` on HTTP 426. The CLI checks discovery again before reusing an active session and after transfer confirmation. A mismatch clears the in-memory session, preserves the credential-store entry and stops further work. After an interrupted write, compare before retrying.
 
@@ -55,7 +57,7 @@ The managed OpenSSH comparison uses the same `readConfig` and `render` as a writ
 
 `github-account` stores the expected login in `user`. Its OpenSSH alias always connects as `git@github.com` on port 22. The optional device-local `defaultGitHub` flag adds `github.com` to the same Host line. Neither the flag nor the check log participates in portable metadata. A `local` record creates no Host line. Legacy `server` and `github` records retain their original hashes.
 
-The catalog must include `POST /api/sskeys/keys/{id}/verification`. The list call uses `?extended=1`. The preview separates a report from a vault write. A report contains only `version`, `fingerprint`, `status` and UTC `checkedAt`. The receiving server derives the approved device and login. Newer remote checks or changed versions require another check. Reports neither change the key version nor trigger a new private upload. A failed report cannot undo a saved key.
+The catalog must include `POST /api/sskeys/keys/{id}/verification`. The list call uses `?extended=1`. The preview separates a report from a vault write. A report contains `version`, `fingerprint`, `destinationAlias`, `status` and UTC `checkedAt`. The receiving server derives the approved device and login. Newer remote checks or changed versions require another check. Reports neither change the key version nor trigger a new private upload. A failed report cannot undo a saved key.
 
 `checks.json` keeps up to 20 local outcomes per fingerprint. A digest binds each result to the target and to every managed jump in the route. The latest eligible check is sent once per Box sync mark. Startup uses a four-second context across expired checks. A manual probe allows ten seconds per connection attempt, with a fresh handshake after a first-use decision. An optional account repository test has a narrower scope than the account record and stays out of its history.
 

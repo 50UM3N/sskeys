@@ -297,6 +297,6 @@ func (c *Client) responseError(name string, code int) error {
 }
 
 // Report transmits a closed outcome code, never remote text or credentials.
-func (c *Client) Report(ctx context.Context, id string, version int, fingerprint, status string, checked time.Time) error {
-	return c.request(ctx, "report", id, map[string]any{"version": version, "fingerprint": fingerprint, "status": status, "checkedAt": checked.UTC().Truncate(time.Millisecond)}, nil)
+func (c *Client) Report(ctx context.Context, id string, version int, fingerprint, alias, status string, checked time.Time) error {
+	return c.request(ctx, "report", id, map[string]any{"version": version, "fingerprint": fingerprint, "destinationAlias": alias, "status": status, "checkedAt": checked.UTC().Truncate(time.Millisecond)}, nil)
 }

@@ -13,8 +13,8 @@ import (
 // These bounds describe the Box SSH API independently of the CLI release
 // tag. A compatible patch does not require both installations to move.
 const (
-	minAPI          = "v2.2.1"
-	maxAPIExclusive = "v2.3.0"
+	minAPI          = "v2.3.0"
+	maxAPIExclusive = "v2.4.0"
 	apiHeader       = "X-SSKeys-API-Version"
 )
 

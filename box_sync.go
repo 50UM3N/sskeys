@@ -18,13 +18,14 @@ import (
 // A step is keyed by the public fingerprint, never by a reusable SSH alias.
 // The two sides of a conflict stay separate until the operator chooses.
 type syncStep struct {
-	report          checkEntry
-	local           record
-	remote          box.Key
-	fileHash        string
-	action          string
-	replaceSecret   bool
-	jumpFingerprint string
+	reports       []targetReport
+	local         record
+	remote        box.Key
+	fileHash      string
+	action        string
+	replaceSecret bool
+	jumps         map[string]string
+	partial       bool
 }
 
 // orderRestores installs a managed jump host before its dependents. An
@@ -33,8 +34,10 @@ func orderRestores(steps []syncStep, rows []box.Key) ([]syncStep, error) {
 	byName := map[string][]string{}
 	for _, r := range rows {
 		if r.HasVault && r.Status != "archived" {
-			name := strings.ToLower(r.Alias)
-			byName[name] = append(byName[name], r.Fingerprint)
+			for _, target := range fromBox(r).targets() {
+				name := strings.ToLower(target.Alias)
+				byName[name] = append(byName[name], r.Fingerprint)
+			}
 		}
 	}
 	index := map[string]int{}
@@ -55,16 +58,28 @@ func orderRestores(steps []syncStep, rows []box.Key) ([]syncStep, error) {
 		}
 		visiting[i] = true
 		s := steps[i]
-		if s.action == restoreKey && s.remote.ProxyJump != "" && s.remote.Status != "archived" {
-			ids := byName[strings.ToLower(s.remote.ProxyJump)]
-			if len(ids) > 1 {
-				return fmt.Errorf("more than one Box key matches jump host %s, review its alias", s.remote.ProxyJump)
-			}
-			if len(ids) == 1 {
-				s.jumpFingerprint = ids[0]
-				if next, ok := index[ids[0]]; ok {
-					if err := add(next); err != nil {
-						return err
+		if s.action == restoreKey && s.remote.Status != "archived" {
+			s.jumps = make(map[string]string)
+			for _, target := range fromBox(s.remote).targets() {
+				if target.Jump == "" {
+					continue
+				}
+				ids := byName[strings.ToLower(target.Jump)]
+				if len(ids) > 1 {
+					return fmt.Errorf("more than one Box key matches jump host %s, review its alias", target.Jump)
+				}
+				if len(ids) == 1 {
+					if ids[0] == s.remote.Fingerprint {
+						if !fromBox(s.remote).hasAlias(target.Jump) {
+							return fmt.Errorf("include jump alias %s in this restore", target.Jump)
+						}
+						continue
+					}
+					s.jumps[target.Jump] = ids[0]
+					if next, ok := index[ids[0]]; ok {
+						if err := add(next); err != nil {
+							return err
+						}
 					}
 				}
 			}
@@ -98,6 +113,7 @@ func digest(data []byte) string {
 // inventory. An installation confirmation or VPN timer is local to Box.
 func settingsHash(k record) string {
 	k.Default = false
+	k.Sync, k.DefaultAlias, k.Fallback, k.Unmanaged = "", "", false, false
 	k.Created = time.Time{}
 	k.File = ""
 	data, _ := json.Marshal(k)
@@ -109,6 +125,13 @@ func fromBox(r box.Key) record {
 		Jump: r.ProxyJump, Repo: r.Repository, Write: r.WriteAccessRequested, Archived: r.Status == "archived"}
 	if k.Purpose == "github" {
 		k.Host, k.User, k.Port = "github.com", "git", 22
+	}
+	for _, item := range r.Destinations {
+		d := destination{Alias: item.Alias, Purpose: item.Purpose, Host: item.Host, User: item.User, Port: item.Port, Jump: item.ProxyJump, Repo: item.Repository, Write: item.Write != nil && *item.Write}
+		if d.Purpose == "github" {
+			d.Host, d.User, d.Port = "github.com", "git", 22
+		}
+		k.Destinations = append(k.Destinations, d)
 	}
 	return k
 }
@@ -123,6 +146,16 @@ func toBox(k record, public string, prior box.Key) box.Key {
 		r.Repository, r.WriteAccessRequested = k.Repo, k.Write
 	} else {
 		r.Host, r.Port, r.User, r.ProxyJump = k.Host, k.Port, k.User, k.Jump
+	}
+	r.Destinations = make([]box.Destination, 0, len(k.Destinations))
+	for _, d := range k.Destinations {
+		item := box.Destination{Alias: d.Alias, Purpose: d.Purpose}
+		if d.Purpose == "github" {
+			item.Repository, item.Write = d.Repo, &d.Write
+		} else {
+			item.Host, item.User, item.Port, item.ProxyJump = d.Host, d.User, d.Port, d.Jump
+		}
+		r.Destinations = append(r.Destinations, item)
 	}
 	return r
 }
@@ -183,7 +216,7 @@ func (a *app) privateHash(k record) (string, error) {
 
 // planTransfer includes archived keys, filters other people's public-only
 // rows from recovery, and never assumes equal aliases mean equal identities.
-func (a *app) planTransfer(db inventory, rows []box.Key, mode, only string) ([]syncStep, error) {
+func (a *app) planTransfer(db inventory, rows []box.Key, mode string, only map[string]bool) ([]syncStep, error) {
 	byID := make(map[string]box.Key, len(rows))
 	for _, r := range rows {
 		byID[r.Fingerprint] = r
@@ -191,13 +224,17 @@ func (a *app) planTransfer(db inventory, rows []box.Key, mode, only string) ([]s
 	seen := map[string]bool{}
 	var steps []syncStep
 	for _, l := range db.Keys {
-		if only != "" && l.Fingerprint != only {
+		if only != nil && !only[l.Fingerprint] {
 			continue
 		}
 		if seen[l.Fingerprint] {
 			return nil, errors.New("duplicate SSH fingerprint in local inventory")
 		}
 		seen[l.Fingerprint] = true
+		if l.Sync == syncLocal {
+			field("Local only", l.Alias+"   Excluded from sync")
+			continue
+		}
 		r := byID[l.Fingerprint]
 		if mode == "restore" && !r.HasVault {
 			continue
@@ -217,7 +254,7 @@ func (a *app) planTransfer(db inventory, rows []box.Key, mode, only string) ([]s
 		}
 		steps = append(steps, step)
 	}
-	if mode != "backup" && only == "" {
+	if mode != "backup" && only == nil {
 		for _, r := range rows {
 			if !r.HasVault || seen[r.Fingerprint] {
 				continue
@@ -234,7 +271,13 @@ func (a *app) resolve(s syncStep, left, right string) (string, error) {
 	heading("Review differences")
 	field("Fingerprint", s.local.Fingerprint)
 	field(left, describe(s.local))
-	field(right, describe(fromBox(s.remote)))
+	printLinked(s.local)
+	remote := fromBox(s.remote)
+	field(right, describe(remote))
+	printLinked(remote)
+	if len(s.local.Destinations) > 0 || len(remote.Destinations) > 0 {
+		fmt.Println("  The chosen side supplies the entire destination list.")
+	}
 	if s.replaceSecret {
 		if s.remote.HasVault {
 			fmt.Println("  The key files or saved passphrases may differ. The selected copy wins.")
@@ -314,11 +357,17 @@ func (a *app) preview(steps []syncStep) (bool, error) {
 			k = fromBox(s.remote)
 		default:
 			skipped++
+			if k.File == "" {
+				k = fromBox(s.remote)
+			}
 		}
 		field(s.action, describe(k))
-		if (s.action == uploadKey || s.action == unchanged) && s.report.Status != "" {
-			field("Report", checkLabels[s.report.Status]+"   "+s.report.CheckedAt.Local().Format(time.RFC3339))
-			reports++
+		printLinked(k)
+		if s.action == uploadKey || s.action == unchanged {
+			for _, report := range s.reports {
+				field("Report", report.alias+"   "+checkLabels[report.Status]+"   "+report.CheckedAt.Local().Format(time.RFC3339))
+				reports++
+			}
 		}
 		if s.action == restoreKey {
 			field("Fingerprint", k.Fingerprint)
@@ -343,7 +392,7 @@ func (a *app) preview(steps []syncStep) (bool, error) {
 
 // transfer keeps the inventory stable through preview. Each completed item
 // gets a new checkpoint. Errors preserve successful work for a later retry.
-func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
+func (a *app) transfer(mode string, only map[string]bool, knownPass []byte) (result error) {
 	rows, err := a.client.List(a.ctx)
 	if err != nil {
 		return err
@@ -376,7 +425,7 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 	if err != nil {
 		return err
 	}
-	if current.Offline || !a.server.sameAccount(current) || current.TokenID != a.server.TokenID {
+	if current.Offline || !a.server.sameGrant(current) {
 		return errors.New("Box preferences changed, sign in again")
 	}
 	a.server = current
@@ -398,10 +447,13 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 			if k.File == "" || k.Archived || k.Purpose == "local" {
 				continue
 			}
-			item := checks.last(db, k)
-			if item.fresh() && item.Status != "unverified" && item.CheckedAt.Format(time.RFC3339Nano) != a.server.Marks[k.Fingerprint].Reported {
-				steps[i].report = item
-			}
+			steps[i].reports = pendingReports(db, k, checks, a.server.Marks[k.Fingerprint], steps[i].remote)
+		}
+	}
+	if only == nil {
+		steps, err = a.chooseTransfers(steps)
+		if err != nil {
+			return err
 		}
 	}
 	ok, err := a.preview(steps)
@@ -438,7 +490,7 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 		version := s.remote.Version
 		switch s.action {
 		case unchanged:
-			if s.report.Status == "" {
+			if len(s.reports) == 0 {
 				continue
 			}
 			k = s.local
@@ -448,11 +500,9 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 			k = s.local
 			mark, err = a.pushKey(s, knownPass)
 			version++
-			mark.Reported = a.server.Marks[k.Fingerprint].Reported
 		case restoreKey:
 			k = fromBox(s.remote)
 			mark, err = a.pullKey(&db, s)
-			mark.Reported = a.server.Marks[k.Fingerprint].Reported
 		default:
 			continue
 		}
@@ -467,7 +517,7 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 		if s.action == restoreKey && !k.Archived && k.Purpose != "local" {
 			for _, local := range db.Keys {
 				if local.Fingerprint == k.Fingerprint {
-					restored = append(restored, local)
+					restored = append(restored, local.targets()...)
 					break
 				}
 			}
@@ -475,28 +525,22 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 		if s.action != unchanged {
 			field("Saved", k.Alias)
 		}
-		if s.report.Status != "" && s.action != restoreKey && s.report.Target == db.checkTarget(k) {
-			if reportErr := a.client.Report(a.ctx, mark.ID, version, k.Fingerprint, s.report.Status, s.report.CheckedAt); reportErr != nil {
-				if errors.Is(reportErr, box.ErrUpgrade) {
-					a.server.Marks[k.Fingerprint] = mark
-					dirty = true
-					return fmt.Errorf("check not shared for %s: %w", k.Alias, reportErr)
+		previous := a.server.Marks[k.Fingerprint]
+		if previous.ID == mark.ID && previous.VaultID == mark.VaultID {
+			mark.Reported = previous.Reported
+			mark.Reports = previous.Reports
+		}
+		if s.action != restoreKey && len(s.reports) > 0 {
+			if err := a.sendReports(db, k, &mark, version, s.reports); err != nil {
+				a.server.Marks[k.Fingerprint] = mark
+				dirty = true
+				if errors.Is(err, box.ErrUpgrade) || errors.Is(err, box.ErrUnauthorized) || a.ctx.Err() != nil {
+					return err
 				}
-				if errors.Is(reportErr, box.ErrConflict) {
-					mark.Reported = s.report.CheckedAt.Format(time.RFC3339Nano)
-					fmt.Fprintln(os.Stderr, "  Newer check or changed target for", k.Alias, ". Review and verify again.")
-					a.server.Marks[k.Fingerprint] = mark
-					dirty = true
-				} else {
-					fmt.Fprintln(os.Stderr, "  Check not shared for", k.Alias, reportErr)
-				}
-				failure = errors.New("some operations need attention, saved keys are safe")
+				failure = errors.New("some checks were not shared, saved keys are safe")
 				if s.action == unchanged {
 					continue
 				}
-			} else {
-				mark.Reported = s.report.CheckedAt.Format(time.RFC3339Nano)
-				field("Reported", k.Alias)
 			}
 		}
 		a.server.Marks[k.Fingerprint] = mark

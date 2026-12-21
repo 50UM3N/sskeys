@@ -30,7 +30,7 @@ func (a *app) overview(local bool) (inventory, error) {
 				field("Access", "Cannot read check history")
 			} else {
 				verified, pending, other := 0, 0, 0
-				for _, k := range db.Keys {
+				for _, k := range db.allTargets() {
 					if k.Archived || k.Purpose == "local" {
 						continue
 					}
@@ -77,7 +77,7 @@ func (a *app) status(local bool) error {
 	if err != nil {
 		return err
 	}
-	a.printKeys(db, db.Keys, false)
+	a.printKeys(db, db.allTargets(), false)
 	return nil
 }
 
@@ -88,7 +88,7 @@ func (a *app) list() error {
 		return err
 	}
 	heading("Local keys")
-	a.printKeys(db, db.Keys, false)
+	a.printKeys(db, db.allTargets(), false)
 	return nil
 }
 
@@ -137,6 +137,15 @@ func (a *app) printKeys(db inventory, keys []record, numbered bool) {
 		}
 		created := k.Created.Format("2006-01-02")
 		state := a.fileState(k)
+		if k.Unmanaged {
+			state += "   External config"
+		}
+		if k.Fallback {
+			state += "   SSH default"
+		}
+		if k.Sync != "" {
+			state += "   " + k.policyLabel()
+		}
 		if !k.Archived && k.Purpose != "local" {
 			state += "   " + checks.label(db, k)
 		}

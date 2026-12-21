@@ -18,12 +18,12 @@ import (
 const credentials = "sskeys"
 
 // credentialID separates even identical addresses with different trust roots.
-// Only a reference to the OS store is kept in preferences.
+// It scopes the OS credential name and authenticates the local envelope.
 func (s boxSettings) credentialID(caHash string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(s.endpoint()+"/"+s.UserID+"/"+s.TokenID+"/"+caHash)))
 }
 
-func (s boxSettings) savedToken(caHash string) ([]byte, error) {
+func (s boxSettings) systemToken(caHash string) ([]byte, error) {
 	id := s.credentialID(caHash)
 	if s.Credential == "" || s.Credential != id {
 		return nil, errors.New("no token for this Box and certificate")
@@ -40,7 +40,7 @@ func (s boxSettings) savedToken(caHash string) ([]byte, error) {
 	return token, nil
 }
 
-func (s boxSettings) removeToken() error {
+func (s boxSettings) removeSystemToken() error {
 	if s.Credential == "" {
 		return nil
 	}
@@ -50,16 +50,14 @@ func (s boxSettings) removeToken() error {
 	return nil
 }
 
-// rememberToken is strictly opt-in. A locked or absent credential service
-// never causes fallback to a plaintext file.
-func (a *app) rememberToken(s *boxSettings, token []byte, caHash string) bool {
+// A missing keyring never implies consent to save a file.
+func (a *app) rememberToken(s *boxSettings, token []byte, caHash string, device ed25519.PrivateKey) error {
 	id := s.credentialID(caHash)
 	if keyring.Set(credentials, id, string(token)) != nil {
-		fmt.Println("  Secure storage unavailable. Using this token for this run only.")
-		return false
+		return a.offerTokenFile(s, token, caHash, device)
 	}
 	s.Credential = id
-	return true
+	return nil
 }
 
 // configureBox saves a verified server even if the user is still creating
@@ -90,7 +88,7 @@ func (a *app) configureBox(certificateOnly bool) error {
 	if before != s.CA {
 		s.Credential = ""
 	}
-	if err = a.selectBox(s, nil); err != nil {
+	if err = a.selectBox(s, nil, nil); err != nil {
 		client.Close()
 		return err
 	}
@@ -116,17 +114,28 @@ func (a *app) authenticate(s boxSettings, client *box.Client, fresh bool) error 
 		return err
 	}
 	defer clear(auth.token)
-	if err = a.selectBox(auth.settings, client); err != nil {
-		if auth.settings.Credential != s.Credential {
-			if e := auth.settings.removeToken(); e != nil {
-				fmt.Fprintln(os.Stderr, e)
-			}
-		}
+	if err = a.commitGrant(s, auth.settings, client); err != nil {
 		return err
 	}
 	a.access = append([]byte(nil), auth.token...)
 	a.signedOut = false
 	field("Signed in", paint(good, client.LoginName)+"   "+client.Scope+" access")
+	field("App token", auth.settings.tokenStorage())
+	return nil
+}
+
+// commitGrant removes only a newly staged store on preference failure.
+// A concurrent session may already use the same system keyring entry.
+func (a *app) commitGrant(old, next boxSettings, client *box.Client) error {
+	if err := a.selectBox(next, client, &old); err != nil {
+		current, _ := a.boxSettings()
+		if next.Credential != old.Credential && next.Credential != current.Credential {
+			if e := a.removeToken(next); e != nil {
+				fmt.Fprintln(os.Stderr, e)
+			}
+		}
+		return err
+	}
 	return nil
 }
 
@@ -138,32 +147,43 @@ type authorization struct {
 func (a *app) authorize(client *box.Client, s boxSettings, fresh, temporary bool) (authorization, error) {
 	var token []byte
 	var err error
-	if !fresh && s.Credential != "" {
-		token, err = s.savedToken(client.CAHash)
-		if err != nil {
-			fmt.Printf("  %s\n", err)
-		}
+	var key ed25519.PrivateKey
+	defer func() {
+		clear(token)
+		clear(key)
+	}()
+	if s.lockedToken() && !a.tty {
+		return authorization{}, errors.New("use an interactive terminal to unlock or replace the encrypted app token")
 	}
-	saved := len(token) > 0
-	if !saved {
+	saved := !fresh && s.Credential != ""
+	switch {
+	case saved && s.lockedToken():
+		key, err = a.deviceKey(s, false)
+		if err != nil {
+			return authorization{}, errors.New("installation key missing. Rotate the token in Box Security and register with O → 3")
+		}
+		token, err = a.unlockToken(s, client.CAHash, key)
+	case saved:
+		token, err = s.systemToken(client.CAHash)
+	default:
 		field("App tokens", "https://"+s.endpoint()+"/security")
 		token, err = a.secret("Box app token (hidden)", false)
-		if err != nil {
-			return authorization{}, err
-		}
 	}
-	defer func() { clear(token) }()
+	if err != nil {
+		return authorization{}, err
+	}
 	if len(token) == 0 {
 		return authorization{}, errCancelled
 	}
 	if !box.ValidToken(token) {
 		return authorization{}, errors.New("expected an sskeys app token from Box Security")
 	}
-	key, err := a.deviceKey(s, true)
-	if err != nil {
-		return authorization{}, err
+	if key == nil {
+		key, err = a.deviceKey(s, true)
+		if err != nil {
+			return authorization{}, err
+		}
 	}
-	defer clear(key)
 	result, err := a.enroll(client, s, token, key)
 	if err != nil {
 		if errors.Is(err, box.ErrUnauthorized) {
@@ -175,6 +195,9 @@ func (a *app) authorize(client *box.Client, s boxSettings, fresh, temporary bool
 		return authorization{}, err
 	}
 	replacing := len(result.ReplacementToken) > 0
+	if saved && !replacing && (client.UserID != s.UserID || client.TokenID != s.TokenID) {
+		return authorization{}, errors.New("saved Box account or grant changed, sign in again")
+	}
 	if replacing {
 		clear(token)
 		token = result.ReplacementToken
@@ -192,10 +215,14 @@ func (a *app) authorize(client *box.Client, s boxSettings, fresh, temporary bool
 			}
 		}
 		if remember {
-			a.rememberToken(&s, token, client.CAHash)
+			if err = a.rememberToken(&s, token, client.CAHash, key); err != nil && !errors.Is(err, errCancelled) {
+				fmt.Fprintln(os.Stderr, "  Token storage:", err)
+			}
 		}
-		if replacing && s.Credential == "" {
-			fmt.Println("  This temporary session ends on exit. Regenerate in Box Security for future access.")
+		if replacing && s.Credential == "" && temporary {
+			fmt.Println("  Rotate the replacement token in Box Security before using this destination again.")
+		} else if replacing && s.Credential == "" {
+			fmt.Println("  Save this replacement token with O → K before exiting, or rotate it in Box Security later.")
 		}
 	}
 	return authorization{s, append([]byte(nil), token...)}, nil
@@ -210,15 +237,17 @@ func (a *app) discardSaved(s boxSettings, failed []byte, caHash string) {
 	}
 	defer lock.Close()
 	current, err := a.boxSettings()
-	if err != nil || current.Credential == "" || current.Credential != s.Credential {
+	if err != nil || current.Credential == "" || !current.sameGrant(s) {
 		return
 	}
-	actual, err := current.savedToken(caHash)
-	defer clear(actual)
-	if err != nil || !bytes.Equal(actual, failed) {
-		return
+	if !current.lockedToken() {
+		actual, err := current.systemToken(caHash)
+		defer clear(actual)
+		if err != nil || !bytes.Equal(actual, failed) {
+			return
+		}
 	}
-	if err = current.removeToken(); err != nil {
+	if err = a.removeToken(current); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return
 	}
@@ -247,8 +276,12 @@ func (a *app) connectBox(fresh bool) error {
 			return errCancelled
 		}
 	}
-	if !fresh && a.client != nil && s.sameAccount(a.server) && s.TokenID == a.server.TokenID {
-		return a.checkSession()
+	if a.client != nil {
+		if !s.sameGrant(a.server) {
+			a.signOut()
+		} else if !fresh {
+			return a.checkSession()
+		}
 	}
 	client, err := a.verifyBox(&s, false)
 	if !errors.Is(err, errCancelled) {
@@ -264,16 +297,27 @@ func (a *app) connectBox(fresh bool) error {
 	return err
 }
 
-// checkSession renews an elapsed short lifetime only during an explicit
-// operation. An early revocation stops the operation and requires sign-in.
+// checkSession renews an elapsed short lifetime before an explicit operation.
+// A session ended early by idle policy or by an operator requires consent
+// and a new device proof. Never replay a request or override a revoked grant.
 func (a *app) checkSession() error {
-	if time.Now().Before(a.client.ExpiresAt) {
-		return a.probeSession(a.ctx)
-	}
 	token := append([]byte(nil), a.access...)
 	defer clear(token)
 	s := a.server
 	caHash := a.client.CAHash
+	if time.Now().Before(a.client.ExpiresAt) {
+		err := a.probeSession(a.ctx)
+		if !errors.Is(err, box.ErrUnauthorized) || !a.tty || len(token) == 0 {
+			return err
+		}
+		ok, err := a.confirm("Box ended this session. Sign in again with the current app token?")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errCancelled
+		}
+	}
 	a.signOut()
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 	defer cancel()
@@ -321,6 +365,7 @@ func (a *app) resume(ctx context.Context, client *box.Client, s boxSettings, tok
 	}
 	a.client, a.server = client, s
 	a.access = append([]byte(nil), token...)
+	a.signedOut = false
 	return nil
 }
 

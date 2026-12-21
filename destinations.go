@@ -102,18 +102,26 @@ func (a *app) setDefault(alias string) error {
 	}
 	for i := range db.Keys {
 		db.Keys[i].Default = false
+		db.Keys[i].DefaultAlias = ""
 	}
 	prompt := "Remove the sskeys default for github.com?"
 	if alias != "--none" {
 		i := db.find(alias)
-		if i < 0 || db.Keys[i].Purpose != "github-account" {
+		if i < 0 || db.Keys[i].at(alias).Purpose != "github-account" {
 			return errors.New("choose an active GitHub account alias")
 		}
-		k := &db.Keys[i]
-		if _, err := a.publicLine(*k); err != nil {
+		k := db.Keys[i].at(alias)
+		if k.Unmanaged {
+			return errors.New("enable managed aliases in M before setting a GitHub default")
+		}
+		if _, err := a.publicLine(k); err != nil {
 			return err
 		}
-		k.Default = true
+		if db.Keys[i].Alias == k.Alias {
+			db.Keys[i].Default = true
+		} else {
+			db.Keys[i].DefaultAlias = k.Alias
+		}
 		prompt = "Use " + k.Alias + " (@" + k.User + ") for standard github.com SSH URLs on this device?"
 	}
 	ok, err := a.confirm(prompt)
@@ -201,14 +209,13 @@ func (a *app) doctor() error {
 				issue = true
 			}
 		}
-		if k.Jump != "" {
-			j := db.find(k.Jump)
-			if j < 0 || db.Keys[j].Purpose != "server" {
-				state += " / verification requires a managed server jump"
+		field(k.Alias, state)
+		for _, target := range k.targets() {
+			if _, err := db.jumpRoute(target); err != nil {
+				field(target.Alias, err.Error())
 				issue = true
 			}
 		}
-		field(k.Alias, state)
 	}
 	fmt.Println("  Does not evaluate external SSH includes or execute Match commands.")
 	if issue {

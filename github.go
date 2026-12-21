@@ -114,12 +114,11 @@ func (a *app) originRepository(url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	i := db.find(strings.TrimPrefix(host, "git@"))
+	k, ok := db.lookup(strings.TrimPrefix(host, "git@"))
 	name, err := parseRepo("git@github.com:" + path)
-	if err != nil || i < 0 {
+	if err != nil || !ok {
 		return "", invalid
 	}
-	k := db.Keys[i]
 	if k.Purpose != "github-account" && (k.Purpose != "github" || !strings.EqualFold(k.Repo, name)) {
 		return "", invalid
 	}

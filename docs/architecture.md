@@ -7,6 +7,10 @@ flowchart TD
     Status --> Keys[keys.go and local inventory]
     Status --> SSH[internal/sshconfig]
     Status --> VPN[internal/vpn and WireGuard tools]
+    Menu --> Discover[discovery.go and internal/discovery]
+    Discover --> Keys
+    Menu --> Preferences[preferences.go]
+    Preferences --> Keys
     Menu --> Manage[manage.go]
     Manage --> Keys
     Menu --> Setup[destinations.go and import.go]
@@ -77,7 +81,7 @@ flowchart TD
 
 Direct commands bypass menu selection. Both paths resolve an active alias through `withKey`. The `export` path uses `publicLine` and emits a dedicated JSON shape, with no need for a remote service or access token.
 
-The optional Box client reads a fixed discovery URL, validates the offered operations and signs in to one origin. Each installation has a dedicated signing key for that server. The approval loop shares one input reader with the menus. The app token can be remembered in the system credential store after consent. Only the process holds the bearer session and decrypted vault key. The client closes at sign-out, a server switch, VPN disconnect or CLI exit. Only a confirmed transfer can change the inventory. `box_sync.go` matches public fingerprints and compares the last shared state. `box_files.go` verifies local and recovered identities and rolls back files if a write fails. A replacement server uses a second temporary client in `box_migrate.go`.
+The optional Box client reads a fixed discovery URL, validates the offered operations and signs in to one origin. Each installation has a dedicated signing key for that server. The approval loop shares one input reader with the menus. The app token can be remembered in the system credential store after consent. If that fails, `token_store.go` offers a separate encrypted store. Only the process holds the bearer session and decrypted vault key. The client closes at sign-out, a server switch, VPN disconnect or CLI exit. Only a confirmed transfer can change the inventory. `box_sync.go` matches public fingerprints and compares the last shared state. `box_files.go` verifies local and recovered identities and rolls back files if a write fails. A replacement server uses a second temporary client in `box_migrate.go`.
 
 The recovery commands use the same public fields as export. `recovery.go` unlocks the local OpenSSH file on backup and validates destination details on restore. `internal/backup` owns the file format and cryptographic operations. Restore re-reads the inventory under the file lock and uses the same exclusive `saveKey` and rollback path as key creation.
 
@@ -96,3 +100,7 @@ sequenceDiagram
     User->>CLI: New local SSH passphrase
     CLI->>Local: Reserve files and commit
 ```
+
+## Existing SSH setups
+
+`internal/discovery` parses a bounded directory without invoking OpenSSH. The picker separates candidate paths, aliases and private key validation. `discovery_import.go` rechecks the inventory under lock and reuses a matching fingerprint. Unresolved host details stay in a separate local list. `identity_targets.go` projects each alias for verification, commands and public export. `preferences.go` controls local behavior. `box_choices.go` narrows transfers and tracks check acknowledgements per alias. Only a change to managed SSH settings triggers an OpenSSH rewrite during an inventory commit.

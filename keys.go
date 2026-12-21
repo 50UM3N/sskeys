@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,19 +24,24 @@ import (
 // A record indexes a pair of local files. Never serialize private key bytes
 // or passphrases into the inventory.
 type record struct {
-	Alias       string    `json:"alias"`
-	Purpose     string    `json:"purpose"`
-	Host        string    `json:"host"`
-	User        string    `json:"user"`
-	Port        int       `json:"port"`
-	Jump        string    `json:"proxyJump,omitempty"`
-	Repo        string    `json:"repository,omitempty"`
-	Write       bool      `json:"writeAccessRequested,omitempty"`
-	File        string    `json:"identityFile"`
-	Fingerprint string    `json:"fingerprint"`
-	Created     time.Time `json:"createdAt"`
-	Default     bool      `json:"defaultGitHub,omitempty"`
-	Archived    bool      `json:"archived,omitempty"`
+	Alias        string        `json:"alias"`
+	Purpose      string        `json:"purpose"`
+	Host         string        `json:"host"`
+	User         string        `json:"user"`
+	Port         int           `json:"port"`
+	Jump         string        `json:"proxyJump,omitempty"`
+	Repo         string        `json:"repository,omitempty"`
+	Write        bool          `json:"writeAccessRequested,omitempty"`
+	File         string        `json:"identityFile"`
+	Fingerprint  string        `json:"fingerprint"`
+	Created      time.Time     `json:"createdAt"`
+	Default      bool          `json:"defaultGitHub,omitempty"`
+	Archived     bool          `json:"archived,omitempty"`
+	Destinations []destination `json:"destinations,omitempty"`
+	Unmanaged    bool          `json:"unmanaged,omitempty"`
+	Sync         string        `json:"sync,omitempty"`
+	Fallback     bool          `json:"fallback,omitempty"`
+	DefaultAlias string        `json:"defaultAlias,omitempty"`
 }
 
 type inventory struct {
@@ -80,7 +86,7 @@ func (r record) target() string {
 
 func (db inventory) find(alias string) int {
 	for i, k := range db.Keys {
-		if strings.EqualFold(k.Alias, alias) && !k.Archived {
+		if !k.Archived && k.hasAlias(alias) {
 			return i
 		}
 	}
@@ -90,13 +96,14 @@ func (db inventory) find(alias string) int {
 // validate checks local records before they can influence paths, exports or
 // commands. An active alias must identify exactly one key, ignoring case.
 func (db inventory) validate(dir string) error {
-	if db.Schema != 1 || db.Keys == nil {
+	if (db.Schema != 1 && db.Schema != 2) || db.Keys == nil {
 		return errors.New("unsupported or incomplete keys.json")
 	}
 	files := make(map[string]bool)
 	seen := map[string]bool{}
 	hasDefault := false
-	aliases := make(map[string]bool)
+	hasFallback := false
+	jumps := make(map[string]string)
 	for _, k := range db.Keys {
 		if !keyName.MatchString(k.File) || files[k.File] || k.Created.IsZero() || !validFingerprint.MatchString(k.Fingerprint) {
 			return errors.New("invalid key record in keys.json")
@@ -106,24 +113,45 @@ func (db inventory) validate(dir string) error {
 			return errors.New("duplicate key fingerprint in keys.json")
 		}
 		seen[k.Fingerprint] = true
-		if k.Default {
-			if hasDefault || k.Archived || k.Purpose != "github-account" {
+		if k.Fallback {
+			if hasFallback || k.Archived || (k.Purpose != "server" && k.Purpose != "local") {
+				return errors.New("invalid default SSH identity")
+			}
+			hasFallback = true
+		}
+		if k.Default || k.DefaultAlias != "" {
+			selected := k.Alias
+			if k.DefaultAlias != "" {
+				selected = k.DefaultAlias
+			}
+			if hasDefault || k.Archived || k.Unmanaged || !k.hasAlias(selected) || k.at(selected).Purpose != "github-account" || k.Default && k.DefaultAlias != "" {
 				return errors.New("invalid default GitHub identity")
 			}
 			hasDefault = true
 		}
-		if err := k.validateTarget(dir); err != nil {
-			return err
+		if k.Sync != "" && k.Sync != syncLocal && k.Sync != syncAsk && k.Sync != syncBox {
+			return errors.New("invalid sync preference in keys.json")
 		}
-		if !k.Archived {
-			id := strings.ToLower(k.Alias)
-			if aliases[id] {
-				return errors.New("duplicate active SSH alias in keys.json")
+		if len(k.Destinations) > maxDestinations || len(k.Destinations) > 0 && k.Purpose == "local" {
+			return errors.New("invalid destination count in keys.json")
+		}
+		names := make(map[string]bool)
+		for n, target := range k.targets() {
+			if err := target.validateTarget(dir); err != nil {
+				return err
 			}
-			aliases[id] = true
+			id := strings.ToLower(target.Alias)
+			_, active := jumps[id]
+			if names[id] || !k.Archived && active || n > 0 && target.Purpose == "local" {
+				return errors.New("duplicate or invalid SSH destination in keys.json")
+			}
+			names[id] = true
+			if !k.Archived {
+				jumps[id] = strings.ToLower(target.Jump)
+			}
 		}
 	}
-	return nil
+	return sshconfig.CheckJumps(jumps)
 }
 
 // validateTarget applies the same destination rules to local and restored keys.
@@ -160,9 +188,14 @@ func (k record) validateTarget(dir string) error {
 // hosts projects validated active records into OpenSSH config order.
 func (db inventory) hosts(dir string) []sshconfig.Host {
 	var hosts []sshconfig.Host
-	for _, k := range db.Keys {
-		if !k.Archived && k.Purpose != "local" {
+	for _, k := range db.allTargets() {
+		if !k.Archived && !k.Unmanaged && k.Purpose != "local" {
 			hosts = append(hosts, k.host(dir))
+		}
+	}
+	for _, k := range db.Keys {
+		if k.Fallback {
+			hosts = append(hosts, sshconfig.Host{Fallback: true, IdentityFile: k.host(dir).IdentityFile})
 		}
 	}
 	return hosts
@@ -197,12 +230,20 @@ func (a *app) commit(db inventory) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	db.Schema = 2
 	data, err := json.MarshalIndent(db, "", "  ")
 	if err != nil {
 		return err
 	}
+	if len(data) >= 4<<20 {
+		return errors.New("local inventory would exceed 4 MiB")
+	}
 	if err = private.Write(path, append(data, '\n')); err != nil {
 		return err
+	}
+	var before inventory
+	if (old == nil || json.Unmarshal(old, &before) == nil) && slices.Equal(before.hosts(a.dir), db.hosts(a.dir)) {
+		return nil
 	}
 	if err = sshconfig.Apply(filepath.Join(a.home, ".ssh"), db.hosts(a.dir)); err != nil {
 		var rollback error

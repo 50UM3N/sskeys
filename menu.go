@@ -18,6 +18,7 @@ type menuAction struct {
 var actions = [][2]menuAction{
 	{{"1", "server", "Server / local key"}, {"7", "vpn", "WireGuard"}},
 	{{"2", "github", "GitHub keys"}, {"8", "install", "Install sskeys"}},
+	{{"I", "discover", "Import SSH setup"}, {"M", "preferences", "Manage identities"}},
 	{{"3", "list", "List keys"}, {"9", "check-update", "Check for updates"}},
 	{{"4", "show", "Show public key"}, {"L", "link", "Link Git checkout"}},
 	{{"5", "edit", "Edit destination"}, {"S", "sync", "Rebuild aliases"}},
@@ -28,7 +29,7 @@ var actions = [][2]menuAction{
 }
 
 var boxActions = [][2]menuAction{
-	{{"O", "box", "Connection settings"}, {"P", "box backup", "Back up all keys"}},
+	{{"O", "box", "Connection settings"}, {"P", "box backup", "Back up keys"}},
 	{{"G", "box restore", "Restore from Box"}, {"X", "box sync", "Compare and sync"}},
 }
 
@@ -103,7 +104,7 @@ func (a *app) menu(local bool) error {
 			}
 		case "status":
 			err = a.status(local)
-		case "checks", "doctor", "vpn", "list", "sync", "install", "check-update", "help":
+		case "checks", "doctor", "vpn", "list", "sync", "install", "check-update", "help", "discover", "preferences":
 			err = a.run([]string{cmd})
 			if cmd == "vpn" && !local {
 				a.refreshBox(true)
@@ -138,7 +139,7 @@ func (a *app) chooseKey(action menuAction) error {
 		return err
 	}
 	var keys []record
-	for _, k := range db.Keys {
+	for _, k := range db.allTargets() {
 		if !k.canSelect(cmd) {
 			continue
 		}
@@ -191,7 +192,7 @@ func (a *app) chooseKey(action menuAction) error {
 		if i < 0 {
 			return errors.New("choose an active key from the list")
 		}
-		return a.copyValue(db.Keys[i], cmd == "public")
+		return a.copyValue(db.Keys[i].at(alias), cmd == "public")
 	}
 	if cmd == "verify" {
 		return a.verifyCommand(alias, "")

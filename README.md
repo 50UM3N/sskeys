@@ -1,6 +1,6 @@
 # sskeys
 
-Manage SSH keys on your machine. Version 2.2 separates GitHub account keys for development from per-repository deployment keys. Test access from this machine, keep working offline, or back up to a compatible Box with an approved app token.
+Manage SSH keys on your machine. Import an existing SSH setup, use one identity for several servers, or create separate GitHub account and deployment keys. Test access from this machine, keep working offline, or back up to a compatible Box with an approved app token.
 
 ```text
 sskeys                                 Open the menu
@@ -38,13 +38,28 @@ Run `sskeys status` for a read-only report. For example, after adding two keys y
 
 The list below the summary checks for a private file and compares the public fingerprint to the inventory. The destination grants access separately. `sskeys --local status` skips WireGuard and Box.
 
+## Import an existing SSH setup
+
+On the old computer, open **I → 1** to review `~/.ssh`. Use **I → 2** for a specific config, **3** for one private key or **4** for a copied SSH folder. To work completely offline, run `sskeys --local discover`.
+
+1. Select the files and aliases to keep. Use arrows and Space, then Enter to review. **A** selects all, **N** clears and **Q** cancels. In a line prompt enter numbers such as `1,3`. Nothing starts selected.
+2. Confirm suggested default keys for hosts without an explicit `IdentityFile`. If several files might apply, choose the right one. For a missing key, locate the private file or press **S** to save the connection details locally. Return with **I → 5** to attach it later. A config alone cannot recover a private key.
+3. Choose **Local only** (default), **Ask before sync** or **Sync with Box**. Unlock protected keys when prompted. Check the fingerprint and all destinations before saving. A repeated fingerprint reuses the existing copy. Each identity has one policy for all of its destinations.
+4. Optionally verify access from this device. With **Sync with Box**, review the imported identities and confirm before anything uploads. Use **V** to retest individual destinations later.
+
+The importer reads basic host settings, including login, port and a single jump alias. It resolves relative paths and `~/.ssh/` inside the selected folder. It never runs SSH config commands. Check warnings about dynamic rules, includes or paths outside that folder. Import creates independent copies. Your original files and SSH config stay in place. Later edits to originals do not update the copies.
+
+Use **M** or `sskeys preferences` to change sync policy, link or detach a server, or enable managed aliases. **M → 5** can set a default key for unmatched hosts on this computer. This can expose the public identity to other SSH servers. Review wildcard rules and included configs first. GitHub has a separate default in **2 → 3**.
+
+**P**, **G** and **X** offer a picker when multiple keys need work. To force selection even in line mode use `sskeys box backup --select`, `sskeys box restore --select`, `sskeys box sync --select` or `sskeys box migrate --select`. A full transfer includes all linked destinations. When restoring a new identity you can choose just some aliases. Partial restores stay local to protect the full backup. Local-only keys are excluded, including during migration. Changing the policy does not remove old backups. The independent **B** recovery file covers only the selected alias.
+
 ## Using Box
 
 The local inventory works without a server. If you already have v1 keys, keep the same user profile. Nothing uploads on startup.
 
 ### Check compatibility
 
-Starting with v2.2.1, the home screen shows the Box SSH API version and whether it is compatible. Use **O → 4** or `sskeys box check` to see both versions. The initial supported range for each is v2.2.1 up to, but excluding, v2.3.0. Patch numbers can differ.
+Starting with v2.2.1, the home screen shows the Box SSH API version and whether it is compatible. Use **O → 4** or `sskeys box check` to see both versions. Version 2.3 requires both sides to be at least v2.3.0 and below v2.4.0. Patch numbers can differ.
 
 | Message | What to do |
 | --- | --- |
@@ -56,10 +71,10 @@ An incompatible pair blocks Box sign-in and transfers. Local SSH commands and `-
 
 ### Set up a device
 
-1. Deploy the matching Box API and dashboard before using 2.2 verification and extended key types. On the dashboard open **Security → Create token**, choose a unique name for this device, the needed scope and an expiry. Confirm with your Box password and save the token when shown. The default metadata scope can only list records. Choose full SSH access for two-way sync.
+1. Deploy the matching Box API and dashboard before syncing linked destinations. On the dashboard open **Security → Create token**, choose a unique name for this device, the needed scope and an expiry. Confirm with your Box password and save the token when shown. The default metadata scope can only list records. Choose full SSH access for two-way sync.
 2. Connect WireGuard if needed. Choose **O → 1**. Enter the server IP and HTTPS port (default 443). If prompted, enter a direct CA URL or choose a local file. Check the SHA-256 fingerprint independently with your administrator before approving it. The CLI verifies the server and catalog before keeping a copy of the CA for sskeys.
-3. Paste the app token at the hidden prompt. On first use, press **O** to open the approval link or **C** to copy it. You can use another trusted browser with access to Box. Signing in there returns you to this request. Match both the device ID and code, then approve. Wait for the terminal to confirm. Optional secure storage uses Windows Credential Manager, macOS Keychain or a Linux Secret Service. When storage is unavailable, enter the token next time.
-4. Choose **P** to back up all managed keys. Review the destinations and archived entries. Approving sends the public settings and an encrypted copy of each private key with its SSH passphrase. Unlock previously protected keys when prompted. A failure on one key leaves successful transfers in place.
+3. Paste the app token at the hidden prompt. On first use, press **O** to open the approval link or **C** to copy it. You can use another trusted browser with access to Box. Signing in there returns you to this request. Match both the device ID and code, then approve. Wait for the terminal to confirm. Optional secure storage uses Windows Credential Manager, macOS Keychain or a Linux Secret Service. If that fails, you can opt into a separate [encrypted local store](#remember-a-token-on-a-server).
+4. Choose **P** to review eligible keys for backup. Review the destinations and archived entries. Approving sends the public settings and an encrypted copy of each private key with its SSH passphrase. Unlock previously protected keys when prompted. A failure on one key leaves successful transfers in place.
 5. After an interactive create, edit, archive or file restore, you can decline the upload and compare later. **O → F** remembers offline mode. Use `--local` to suppress Box for a single invocation.
 6. Use **G** on a new computer to restore your account's keys. Verify fingerprints and destinations. The CLI recreates the original OpenSSH files and rebuilds only its managed SSH configuration. Existing file paths and conflicting aliases have additional checks.
 
@@ -69,16 +84,23 @@ An incompatible pair blocks Box sign-in and transfers. Local SSH commands and `-
 | `sskeys box connect` | Configure the server and sign in with a device-bound app token. |
 | `sskeys box certificate` | Verify a replacement certificate for this Box. |
 | `sskeys box token` | Enter a new app token. |
+| `sskeys box store` | Save the current app token on this device. |
 | `sskeys box login` | Resume access for a configured server. |
 | `sskeys box check` | Check VPN, TLS, CLI and API versions, required endpoints, account and vault access. |
 | `sskeys box security` | Open the token and session controls in Box. |
 | `sskeys box list` | Read the public inventory with any approved scope. |
 | `sskeys box logout` | Sign out and forget the locally stored token. |
-| `sskeys box backup` | Review changes for all active and archived keys. |
+| `sskeys box backup` | Review eligible active and archived keys. |
 | `sskeys box restore` | Recover from the current account's encrypted vault. |
 | `sskeys box sync` | Compare both sides. For conflicts, keep Local, keep Box, inspect the differences or skip. |
 | `sskeys box migrate` | Copy to another reachable server and verify the destination by reading back each key. |
 | `sskeys box offline` | Sign out and stop offering uploads until explicitly reconnected. |
+
+### Remember a token on a server
+
+Already signed in for this run? Use **O → K**. Accept the system credential store prompt. If it is unavailable, sskeys asks separately whether to save an encrypted copy instead. Choose a unique local passphrase of at least 12 characters. Declining both options keeps access only for this run.
+
+On a later run use **O → 6** or start a Box action and unlock once in an interactive terminal. Your passphrase stays on the device. Sessions still expire and Box still checks the token and device. **O → 5** signs out and forgets the saved credential. If the original token was never saved, enter it once with **O → 3**. If you lost it, rotate it in Box Security.
 
 **Lost device or reinstall.** Another installation cannot use your token on its own. Choose replacement and approve the new device from the one-time link. Approval ends the old device's sessions. Keep the new terminal open to collect the rotated token. If interrupted, rotate in Box Security and sign in again. For a lost token, revoke it and create a new one. Never copy the device signing file to another computer.
 

@@ -170,27 +170,19 @@ func (a *app) pullKey(db *inventory, s syncStep) (syncMark, error) {
 	if s.local.File != "" {
 		k.File = s.local.File
 		k.Default = s.local.Default && !k.Archived && k.Purpose == "github-account" && strings.EqualFold(k.User, s.local.User)
+		k.Sync, k.Unmanaged = s.local.Sync, s.local.Unmanaged
+		k.Fallback = s.local.Fallback && !k.Archived && (k.Purpose == "server" || k.Purpose == "local")
+		if alias := s.local.DefaultAlias; alias != "" && !k.Archived && k.at(alias).Purpose == "github-account" && k.at(alias).User == s.local.at(alias).User {
+			k.DefaultAlias = alias
+		}
 	}
-	if s.jumpFingerprint != "" {
-		var jump string
-		for _, item := range db.Keys {
-			if item.Fingerprint == s.jumpFingerprint && !item.Archived {
-				jump = item.Alias
-				break
-			}
-		}
-		if jump == "" {
-			return syncMark{}, fmt.Errorf("restore the matching jump host %s first", k.Jump)
-		}
-		if !strings.EqualFold(k.Jump, jump) {
-			yes, err := a.confirm("Use the same jump identity under its local alias " + jump + " for " + k.Alias + "?")
-			if err != nil {
-				return syncMark{}, err
-			}
-			if !yes {
-				return syncMark{}, errors.New("skipped the changed jump alias")
-			}
-			k.Jump = jump
+	if s.partial {
+		k.Sync = syncLocal
+	}
+	for alias, fp := range s.jumps {
+		jump, ok := db.lookup(alias)
+		if !ok || jump.Fingerprint != fp || jump.Purpose != "server" {
+			return syncMark{}, fmt.Errorf("restore matching jump alias %s first", alias)
 		}
 	}
 	if err := k.validateTarget(a.dir); err != nil {
@@ -203,8 +195,12 @@ func (a *app) pullKey(db *inventory, s syncStep) (syncMark, error) {
 		if other.File == k.File {
 			return syncMark{}, errors.New("a different key uses the same path")
 		}
-		if !other.Archived && s.local.File != "" && strings.EqualFold(other.Jump, s.local.Alias) && (k.Archived || !strings.EqualFold(k.Alias, s.local.Alias)) {
-			return syncMark{}, fmt.Errorf("%s still uses this jump host", other.Alias)
+		if !other.Archived && s.local.File != "" {
+			for _, target := range other.targets() {
+				if target.Jump != "" && s.local.hasAlias(target.Jump) && (k.Archived || !k.hasAlias(target.Jump)) {
+					return syncMark{}, fmt.Errorf("%s still uses this jump host", target.Alias)
+				}
+			}
 		}
 	}
 	if i := db.find(k.Alias); !k.Archived && i >= 0 && db.Keys[i].Fingerprint != k.Fingerprint {
@@ -219,9 +215,21 @@ func (a *app) pullKey(db *inventory, s syncStep) (syncMark, error) {
 		if err := sshconfig.CheckAlias(alias); err != nil {
 			return syncMark{}, err
 		}
+		for i, d := range k.Destinations {
+			if strings.EqualFold(d.Jump, k.Alias) {
+				k.Destinations[i].Jump = alias
+			}
+		}
 		k.Alias = alias
 		if err := k.validateTarget(a.dir); err != nil {
 			return syncMark{}, err
+		}
+	}
+	if !k.Archived {
+		for _, t := range k.targets() {
+			if i := db.find(t.Alias); i >= 0 && db.Keys[i].Fingerprint != k.Fingerprint {
+				return syncMark{}, fmt.Errorf("alias %s already belongs to another local key", t.Alias)
+			}
 		}
 	}
 	if err := a.installMaterial(db, s, k, m); err != nil {
