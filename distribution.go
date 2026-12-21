@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/50UM3N/sskeys/internal/release"
 )
 
 func (a *app) install() error {
@@ -89,22 +89,13 @@ func (a *app) install() error {
 
 const repository = "50UM3N/sskeys"
 
-var releaseTag = regexp.MustCompile(`^v([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})$`)
-
 func newer(latest, current string) (bool, error) {
-	base, _, dev := strings.Cut(current, "-")
-	a, b := releaseTag.FindStringSubmatch(latest), releaseTag.FindStringSubmatch(base)
-	if a == nil || b == nil {
+	a, okLatest := release.Parse(latest)
+	b, okCurrent := release.CLI(current)
+	if !okLatest || !okCurrent {
 		return false, errors.New("expected a release tag such as v1.0.0")
 	}
-	for i := 1; i <= 3; i++ {
-		x, _ := strconv.Atoi(a[i])
-		y, _ := strconv.Atoi(b[i])
-		if x != y {
-			return x > y, nil
-		}
-	}
-	return dev, nil
+	return a.Compare(b) > 0 || a == b && strings.HasSuffix(current, "-dev"), nil
 }
 
 // An explicit check exchanges no inventory or machine identifiers with GitHub.

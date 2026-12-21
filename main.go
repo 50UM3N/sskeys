@@ -20,7 +20,7 @@ import (
 	"golang.org/x/term"
 )
 
-var version = "v2.2.0-dev"
+var version = "v2.2.1-dev"
 
 //go:embed THIRD_PARTY_LICENSE.txt
 var goLicense string

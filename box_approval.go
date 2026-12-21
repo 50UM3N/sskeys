@@ -21,7 +21,7 @@ import (
 func cancelRequest(c *box.Client, token []byte, key ed25519.PrivateKey, id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, _ = c.Exchange(ctx, token, key, version, "cancel", id)
+	_, _ = c.Exchange(ctx, token, key, "cancel", id)
 }
 
 // waitApproval only builds links from the verified HTTPS endpoint and a
@@ -100,7 +100,7 @@ func (a *app) waitApproval(c *box.Client, s boxSettings, token []byte, key ed255
 			}
 		case <-poll.C:
 			pollCtx, stop := context.WithTimeout(ctx, 5*time.Second)
-			result, err := c.Exchange(pollCtx, token, key, version, "poll", request.RequestID)
+			result, err := c.Exchange(pollCtx, token, key, "poll", request.RequestID)
 			stop()
 			if err != nil {
 				return box.Approval{}, err

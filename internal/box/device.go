@@ -15,9 +15,8 @@ import (
 )
 
 var (
-	codePattern    = regexp.MustCompile("^[A-F0-9]{8}$")
-	versionPattern = regexp.MustCompile("^[v]?[0-9]+[.][0-9]+[.][0-9]+([+-][A-Za-z0-9.+-]+)?$")
-	invalidName    = regexp.MustCompile("[^A-Za-z0-9._-]")
+	codePattern = regexp.MustCompile("^[A-F0-9]{8}$")
+	invalidName = regexp.MustCompile("[^A-Za-z0-9._-]")
 )
 
 // Approval exposes only verified status fields. The caller stores a rotated
@@ -93,7 +92,7 @@ func ValidToken(token []byte) bool {
 
 // Exchange signs a fresh, one-use challenge for exactly one operation.
 // A device mismatch never starts a replacement without a separate request.
-func (c *Client) Exchange(ctx context.Context, token []byte, key ed25519.PrivateKey, version, action, requestID string) (Approval, error) {
+func (c *Client) Exchange(ctx context.Context, token []byte, key ed25519.PrivateKey, action, requestID string) (Approval, error) {
 	if c.token != "" {
 		return Approval{}, errors.New("disconnect before signing in again")
 	}
@@ -107,9 +106,6 @@ func (c *Client) Exchange(ctx context.Context, token []byte, key ed25519.Private
 	defer clear(device)
 	if !device.Equal(key) {
 		return Approval{}, errors.New("invalid sskeys device key")
-	}
-	if len(version) > 64 || !versionPattern.MatchString(version) {
-		return Approval{}, errors.New("invalid sskeys version")
 	}
 	switch action {
 	case "connect", "replace":
@@ -136,7 +132,7 @@ func (c *Client) Exchange(ctx context.Context, token []byte, key ed25519.Private
 	body := exchangeRequest{
 		Token: string(token), Nonce: challenge.Nonce, PublicKey: encode(device.Public().(ed25519.PublicKey)),
 		Name: DeviceName(), Platform: runtime.GOOS, Arch: runtime.GOARCH,
-		Version: version, Action: action, RequestID: requestID,
+		Version: c.version, Action: action, RequestID: requestID,
 	}
 	if requestID == "" {
 		requestID = "-"
@@ -232,6 +228,9 @@ func (c *Client) startSession(req exchangeRequest, reply exchangeReply) error {
 // Session checks that the same live grant is still in effect. It never
 // refreshes, exchanges a stored app token or repeats a failed write.
 func (c *Client) Session(ctx context.Context) error {
+	if err := c.CheckCompatibility(ctx); err != nil {
+		return err
+	}
 	var info sessionInfo
 	err := c.request(ctx, "session", "", nil, &info)
 	if err != nil && !errors.Is(err, errResponse) {

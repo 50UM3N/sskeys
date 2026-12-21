@@ -12,11 +12,44 @@ import (
 	"github.com/50UM3N/sskeys/internal/vpn"
 )
 
-// boxHealth holds independently observed facts. A VPN handshake does not
-// establish HTTPS trust or imply a valid account session.
+// A nonempty API version means the last HTTPS catalog check succeeded.
+// A compatible server can still refuse this installation's session.
 type boxHealth struct {
-	online  bool
-	problem error
+	apiVersion string
+	problem    error
+}
+
+// observeBox records discovery and session checks for the selected server.
+// Never send a logout or forget a stored app token on a version mismatch.
+func (a *app) observeBox(client *box.Client, err error) {
+	a.health = boxHealth{problem: err}
+	if errors.Is(err, box.ErrUpgrade) {
+		if a.client != nil {
+			a.client.Discard()
+			a.client = nil
+		}
+		a.signOut()
+		return
+	}
+	if client != nil && (err == nil || errors.Is(err, box.ErrUnauthorized)) {
+		a.health.apiVersion = client.APIVersion
+	}
+}
+
+// probeSession refreshes compatibility and authorization together on both
+// manual refresh and foreground Box operations.
+func (a *app) probeSession(ctx context.Context) error {
+	err := a.client.Session(ctx)
+	a.observeBox(a.client, err)
+	if errors.Is(err, box.ErrUnauthorized) {
+		a.signOut()
+		a.signedOut = true
+	}
+	return err
+}
+
+func printCatalog(apiVersion string) {
+	field("Catalog", paint(good, "Compatible")+"   sskeys "+version+"   Box API "+apiVersion)
 }
 
 // startup offers the saved profile once on a real terminal. Never take
@@ -31,7 +64,7 @@ func (a *app) startup() error {
 		if state, err := a.tunnelState(path, true); err == nil && !state.Up && !state.Installed {
 			if vpn.ExternalUp() && s.IP != "" {
 				a.refreshBox(true)
-				if a.health.online || errors.Is(a.health.problem, box.ErrCertificate) || errors.Is(a.health.problem, box.ErrUpgrade) {
+				if a.health.apiVersion != "" || errors.Is(a.health.problem, box.ErrCertificate) || errors.Is(a.health.problem, box.ErrUpgrade) {
 					return nil
 				}
 			}
@@ -64,20 +97,14 @@ func (a *app) refreshBox(resume bool) {
 		a.signOut()
 	}
 	if a.client != nil && time.Now().Before(a.client.ExpiresAt) {
-		err = a.client.Session(ctx)
-		a.health = boxHealth{online: err == nil || errors.Is(err, box.ErrUnauthorized), problem: err}
-		if errors.Is(err, box.ErrUnauthorized) {
-			a.signOut()
-			a.signedOut = true
-		}
+		a.probeSession(ctx)
 		return
 	}
-	client, err := box.Connect(ctx, s.IP, s.Port, s.CA)
+	client, err := box.Connect(ctx, s.IP, s.Port, s.CA, version)
+	a.observeBox(client, err)
 	if err != nil {
-		a.health.problem = err
 		return
 	}
-	a.health.online = true
 	if resume && !a.signedOut && s.Credential != "" && a.client == nil {
 		token, e := s.savedToken(client.CAHash)
 		if e == nil {
@@ -90,7 +117,11 @@ func (a *app) refreshBox(resume bool) {
 				a.discardSaved(s, token, client.CAHash)
 			}
 		}
-		a.health.problem = e
+		if errors.Is(e, box.ErrUpgrade) {
+			a.observeBox(nil, e)
+		} else {
+			a.health.problem = e
+		}
 	}
 	client.Close()
 }
@@ -127,8 +158,10 @@ func (a *app) printBox() {
 	case errors.Is(a.health.problem, box.ErrCertificate):
 		field("Box", s.endpoint()+"   "+paint(caution, "Check certificate")+"  O → 2")
 	case errors.Is(a.health.problem, box.ErrUpgrade):
-		field("Box", s.endpoint()+"   "+paint(caution, "Update Box for app tokens"))
-	case !a.health.online:
+		field("Box", s.endpoint()+"   "+paint(caution, "Incompatible"))
+		field("Action", a.health.problem.Error())
+		return
+	case a.health.apiVersion == "":
 		state := "Not checked"
 		if a.health.problem != nil {
 			state = "Unreachable"
@@ -136,15 +169,16 @@ func (a *app) printBox() {
 		field("Box", paint(caution, state)+"   "+s.endpoint()+"   O → 4")
 	default:
 		field("Box", paint(good, "Online")+"   "+s.endpoint()+"   TLS verified")
+		field("Box API", a.health.apiVersion+"   "+paint(good, "Compatible"))
 	}
 	if c := a.client; c != nil && time.Now().Before(c.ExpiresAt) {
 		state := "Session " + remaining(c.ExpiresAt)
-		if !a.health.online {
+		if a.health.apiVersion == "" {
 			state = "Session unverified"
 		}
 		field("Account", paint(bold, c.LoginName)+"   "+c.Scope+"   "+state)
 		field("App token", remaining(c.TokenExpiresAt))
-	} else if a.health.problem != nil && a.health.online {
+	} else if a.health.problem != nil && a.health.apiVersion != "" {
 		field("Account", paint(caution, "Sign in required")+"   O → 3  Enter token")
 	} else if a.client != nil {
 		field("Account", "Session expired   O → 6  Reconnect")
@@ -177,7 +211,7 @@ func (a *app) diagnostics() error {
 	if a.health.problem != nil {
 		return a.health.problem
 	}
-	field("Catalog", paint(good, "Compatible"))
+	printCatalog(a.health.apiVersion)
 	if a.client == nil || !a.client.ExpiresAt.After(time.Now()) {
 		field("Vault", "Locked   Sign in to continue")
 	} else if a.client.Scope == "metadata" {

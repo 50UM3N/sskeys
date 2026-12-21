@@ -40,9 +40,10 @@ func (a *app) migrateBox() error {
 	}
 	target, err := a.verifyBox(&settings, false)
 	if err != nil {
-		return err
+		return fmt.Errorf("replacement Box: %w", err)
 	}
 	defer target.Close()
+	printCatalog(target.APIVersion)
 	auth, err := a.authorize(target, settings, true, true)
 	if err != nil {
 		return err
@@ -90,10 +91,16 @@ func (a *app) migrateBox() error {
 	if err != nil || !yes {
 		return err
 	}
+	if err := a.client.CheckCompatibility(a.ctx); err != nil {
+		return fmt.Errorf("source Box: %w", err)
+	}
+	if err := target.CheckCompatibility(a.ctx); err != nil {
+		return fmt.Errorf("replacement Box: %w", err)
+	}
 	failures := 0
 	for _, k := range copies {
 		if err := a.copyIdentity(k, byID[k.Fingerprint], target); err != nil {
-			if errors.Is(err, box.ErrUnauthorized) || errors.Is(err, io.EOF) || a.ctx.Err() != nil {
+			if errors.Is(err, box.ErrUpgrade) || errors.Is(err, box.ErrUnauthorized) || errors.Is(err, io.EOF) || a.ctx.Err() != nil {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "  %s   %s\n", k.Alias, err)

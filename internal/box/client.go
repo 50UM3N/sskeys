@@ -22,11 +22,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/50UM3N/sskeys/internal/private"
+	"github.com/50UM3N/sskeys/internal/release"
 )
 
 var (
 	ErrCertificate  = errors.New("Box certificate verification failed, check the IP address, clock and trusted Box CA")
-	ErrUpgrade      = errors.New("incompatible sskeys catalog, upgrade Box for app token and device approval support")
 	ErrUnauthorized = errors.New("Box token or session rejected, expired or revoked, reconnect from the Box menu")
 	ErrScope        = errors.New("the Box app token does not permit this operation")
 	ErrConflict     = errors.New("the Box record changed, refresh and review the differences")
@@ -45,12 +45,14 @@ var supported = map[string]string{
 	"list":      "GET /api/sskeys/keys",
 	"save":      "PUT /api/sskeys/keys",
 	"read":      "GET /api/sskeys/keys/{id}",
+	"report":    "POST /api/sskeys/keys/{id}/verification",
 }
 
 // Client keeps credentials in memory. The CLI calls its methods serially
 // and closes it before switching accounts, servers or network connections.
 type Client struct {
-	Reporting                 bool
+	APIVersion                string
+	version                   string
 	UserID, LoginName         string
 	Scope, TokenID            string
 	ExpiresAt, TokenExpiresAt time.Time
@@ -80,20 +82,20 @@ func newHTTPClient(roots *x509.CertPool) *http.Client {
 }
 
 // Connect uses system trust unless the operator previously selected a CA.
-func Connect(ctx context.Context, ip string, port int, caPath string) (*Client, error) {
+func Connect(ctx context.Context, ip string, port int, caPath, version string) (*Client, error) {
 	if caPath == "" {
-		return discover(ctx, ip, port, nil)
+		return discover(ctx, ip, port, nil, version)
 	}
 	raw, err := private.Read(caPath)
 	if err != nil {
 		return nil, fmt.Errorf("%w: cannot read the CA file", ErrCertificate)
 	}
-	return ConnectWithCA(ctx, ip, port, raw)
+	return ConnectWithCA(ctx, ip, port, raw, version)
 }
 
 // ConnectWithCA verifies the server using only the supplied CA. No system
 // settings change and nothing is written to disk during discovery.
-func ConnectWithCA(ctx context.Context, ip string, port int, certPEM []byte) (*Client, error) {
+func ConnectWithCA(ctx context.Context, ip string, port int, certPEM []byte, version string) (*Client, error) {
 	cert, _, err := ParseCA(certPEM)
 	if err != nil {
 		return nil, err
@@ -102,7 +104,7 @@ func ConnectWithCA(ctx context.Context, ip string, port int, certPEM []byte) (*C
 	if !roots.AppendCertsFromPEM(cert) {
 		return nil, ErrCertificate
 	}
-	c, err := discover(ctx, ip, port, roots)
+	c, err := discover(ctx, ip, port, roots, version)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +112,10 @@ func ConnectWithCA(ctx context.Context, ip string, port int, certPEM []byte) (*C
 	return c, nil
 }
 
-func discover(ctx context.Context, ip string, port int, roots *x509.CertPool) (*Client, error) {
+func discover(ctx context.Context, ip string, port int, roots *x509.CertPool, version string) (*Client, error) {
+	if _, valid := release.CLI(version); !valid {
+		return nil, fmt.Errorf("%w. Update sskeys to a versioned build", ErrUpgrade)
+	}
 	addr, err := netip.ParseAddr(ip)
 	if err != nil || addr.Zone() != "" || addr.IsUnspecified() || addr.IsMulticast() {
 		return nil, errors.New("enter a Box IP address without a protocol, port or path")
@@ -122,24 +127,14 @@ func discover(ctx context.Context, ip string, port int, roots *x509.CertPool) (*
 		return nil, errors.New("enter a Box port from 1 to 65535")
 	}
 	c := &Client{
-		origin: "https://" + net.JoinHostPort(addr.String(), strconv.Itoa(port)),
-		http:   newHTTPClient(roots),
+		version: version,
+		origin:  "https://" + net.JoinHostPort(addr.String(), strconv.Itoa(port)),
+		http:    newHTTPClient(roots),
 	}
-	var catalog struct {
-		Version    int               `json:"version"`
-		Operations map[string]string `json:"operations"`
-	}
-	if err := c.request(ctx, "catalog", "", nil, &catalog); err != nil {
-		c.Close()
+	if err := c.CheckCompatibility(ctx); err != nil {
+		c.Discard()
 		return nil, err
 	}
-	for name, expected := range supported {
-		if catalog.Version != 2 || catalog.Operations[name] != expected {
-			c.Close()
-			return nil, ErrUpgrade
-		}
-	}
-	c.Reporting = catalog.Operations["report"] == reportRoute
 	return c, nil
 }
 
@@ -159,26 +154,35 @@ func (c *Client) Active() bool { return c.token != "" }
 // Close makes a bounded logout attempt even when the original command
 // context was cancelled, then releases credentials and idle sockets.
 func (c *Client) Close() {
-	if c.token != "" {
+	if c.token != "" && c.ExpiresAt.After(time.Now()) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = c.request(ctx, "logout", "", struct{}{}, nil)
 	}
+	c.Discard()
+}
+
+// Discard drops the local session without contacting an incompatible Box.
+func (c *Client) Discard() {
+	c.APIVersion = ""
 	c.forget()
 	c.http.CloseIdleConnections()
 }
 
 // request builds URLs only from validated catalog entries. Never print
 // response bodies, remote error strings, tokens or credential-bearing fields.
-func (c *Client) request(ctx context.Context, name, id string, body, result any) error {
+func (c *Client) request(ctx context.Context, name, id string, body, result any) (err error) {
+	if name != "catalog" && c.APIVersion == "" {
+		return ErrUpgrade
+	}
+	defer func() {
+		if errors.Is(err, ErrUpgrade) {
+			c.Discard()
+		}
+	}()
 	operation := supported[name]
-	if c.Reporting {
-		if name == "report" {
-			operation = reportRoute
-		}
-		if name == "list" {
-			operation += "?extended=1"
-		}
+	if name == "list" {
+		operation += "?extended=1"
 	}
 	if name == "catalog" {
 		operation = "GET /api/sskeys/catalog"
@@ -204,11 +208,14 @@ func (c *Client) request(ctx context.Context, name, id string, body, result any)
 		return errors.New("invalid Box endpoint")
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-SSKeys-Version", c.version)
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
 		req.GetBody = nil
 	}
-	if c.token != "" {
+	if name == "catalog" {
+		req.Header.Set("Cache-Control", "no-cache")
+	} else if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	resp, err := c.http.Do(req)
@@ -224,10 +231,10 @@ func (c *Client) request(ctx context.Context, name, id string, body, result any)
 		}
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return c.responseError(name, resp.StatusCode)
+	if err := c.checkResponse(name, resp); err != nil {
+		return err
 	}
-	if result == nil {
+	if result == nil && name != "catalog" {
 		return nil
 	}
 	limit := int64(16 << 10)
@@ -245,7 +252,16 @@ func (c *Client) request(ctx context.Context, name, id string, body, result any)
 		}
 		return errors.New("Box response interrupted, check the network and refresh before retrying")
 	}
-	if int64(len(data)) > limit || !utf8.Valid(data) || json.Unmarshal(data, result) != nil {
+	if int64(len(data)) > limit || !utf8.Valid(data) {
+		if name == "catalog" {
+			return fmt.Errorf("%w. Check the Box API catalog", ErrUpgrade)
+		}
+		return errResponse
+	}
+	if name == "catalog" {
+		return c.acceptCatalog(data, resp.Header)
+	}
+	if json.Unmarshal(data, result) != nil {
 		return errResponse
 	}
 	return nil
@@ -272,7 +288,7 @@ func (c *Client) responseError(name string, code int) error {
 		return ErrScope
 	case http.StatusNotFound:
 		if name == "catalog" {
-			return ErrUpgrade
+			return legacyAPI()
 		}
 		return errors.New("Box record unavailable, refresh the list")
 	default:
@@ -280,12 +296,7 @@ func (c *Client) responseError(name string, code int) error {
 	}
 }
 
-const reportRoute = "POST /api/sskeys/keys/{id}/verification"
-
 // Report transmits a closed outcome code, never remote text or credentials.
 func (c *Client) Report(ctx context.Context, id string, version int, fingerprint, status string, checked time.Time) error {
-	if !c.Reporting {
-		return ErrUpgrade
-	}
 	return c.request(ctx, "report", id, map[string]any{"version": version, "fingerprint": fingerprint, "status": status, "checkedAt": checked.UTC().Truncate(time.Millisecond)}, nil)
 }

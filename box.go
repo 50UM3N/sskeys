@@ -124,7 +124,7 @@ func (a *app) signOut() {
 }
 
 // boxAction is shared between shortcuts, the connection screen and scripts.
-func (a *app) boxAction(action string) error {
+func (a *app) boxAction(action string) (result error) {
 	if a.localOnly {
 		return errors.New("Box is disabled for this --local session")
 	}
@@ -184,7 +184,7 @@ func (a *app) boxAction(action string) error {
 	if err := a.connectBox(false); err != nil {
 		return err
 	}
-	defer a.dropEndedSession()
+	defer func() { a.dropEndedSession(result) }()
 	if action == "list" || (action == "sync" && a.client.Scope == "metadata") {
 		return a.boxInventory()
 	}
@@ -194,20 +194,24 @@ func (a *app) boxAction(action string) error {
 	if a.client.Scope != "full" && a.client.Scope != action && !(action == "migrate" && a.client.Scope == "restore") {
 		return fmt.Errorf("%w. Choose a token with %s access in Box Security", box.ErrScope, action)
 	}
-	var err error
 	if action == "migrate" {
-		err = a.migrateBox()
-	} else {
-		err = a.transfer(action, "", nil)
+		return a.migrateBox()
 	}
-	return err
+	return a.transfer(action, "", nil)
 }
 
-func (a *app) dropEndedSession() {
-	if a.client != nil && !a.client.Active() {
-		a.signOut()
-		a.signedOut = true
+// A replacement Box can reject migration while the selected Box remains
+// compatible. Only update the selected server when its own session ended.
+func (a *app) dropEndedSession(err error) {
+	if a.client == nil || a.client.Active() {
+		return
 	}
+	if errors.Is(err, box.ErrUpgrade) {
+		a.observeBox(nil, err)
+		return
+	}
+	a.signOut()
+	a.signedOut = true
 }
 
 func (a *app) boxInventory() error {
@@ -288,7 +292,8 @@ func (a *app) boxMenu() error {
 // offerUpload runs after the local commit has released its lock. A failed
 // connection or declined upload cannot turn a local success into data loss.
 func (a *app) offerUpload(k record, pass []byte) {
-	if a.localOnly || !a.tty || a.signedOut || a.client != nil && a.client.Scope != "full" && a.client.Scope != "backup" {
+	if a.localOnly || !a.tty || a.signedOut || errors.Is(a.health.problem, box.ErrUpgrade) ||
+		a.client != nil && a.client.Scope != "full" && a.client.Scope != "backup" {
 		return
 	}
 	s, err := a.boxSettings()
@@ -310,7 +315,7 @@ func (a *app) offerUpload(k record, pass []byte) {
 		} else {
 			err = a.transfer("backup", k.Fingerprint, pass)
 		}
-		a.dropEndedSession()
+		a.dropEndedSession(err)
 	}
 	if err != nil && !errors.Is(err, errCancelled) {
 		fmt.Fprintln(os.Stderr, "  Saved locally. Retry using Box and sync.", err)

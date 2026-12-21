@@ -35,6 +35,7 @@ flowchart TD
     Trust --> Access[box_access.go and box_approval.go]
     Access --> Store[OS credential store]
     Access --> Client[internal/box]
+    Client --> Versions[internal/release]
     Move --> Client
     Client -->|Verified HTTPS| Box[Box SSH catalog and vault]
     Panel --> Files
@@ -42,10 +43,13 @@ flowchart TD
     Panel --> VPN
     VPN --> Session[Foreground Unix helper or manual Windows service]
     CLI --> Release[distribution.go]
+    Release --> Versions
     Release -->|check-update| GH[Public GitHub release metadata]
 ```
 
 The Go module builds a single executable. The program resolves its home directory with `os.UserHomeDir`. The shell and PowerShell launchers use `SSKEYS_VERSION` to select a release. No daemon, listener, database or background updater is required.
+
+`internal/release` compares numeric version components. Discovery and session refresh use only the chosen Box. `internal/box/compatibility.go` validates the advertised API, the server's accepted CLI range and every required route. Migration checks both origins separately. Only an explicit update check contacts the release service.
 
 For `sskeys server`, the program collects and validates login settings, locks the local state, re-reads it and generates a new Ed25519 pair with the Go standard library. The [SSH package](https://pkg.go.dev/golang.org/x/crypto/ssh) produces OpenSSH files. The program saves the metadata and renders the active aliases. See [file semantics](design.md).
 

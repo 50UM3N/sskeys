@@ -388,7 +388,7 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 	if err != nil {
 		return err
 	}
-	if mode != "restore" && a.client.Reporting && (a.client.Scope == "backup" || a.client.Scope == "full") {
+	if mode != "restore" && (a.client.Scope == "backup" || a.client.Scope == "full") {
 		checks, readErr := a.loadChecks()
 		if readErr != nil {
 			fmt.Fprintln(os.Stderr, "  Skipping checks:", readErr)
@@ -406,6 +406,9 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 	}
 	ok, err := a.preview(steps)
 	if err != nil || !ok {
+		return err
+	}
+	if err := a.client.CheckCompatibility(a.ctx); err != nil {
 		return err
 	}
 	steps, err = orderRestores(steps, rows)
@@ -454,7 +457,7 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 			continue
 		}
 		if err != nil {
-			if errors.Is(err, box.ErrUnauthorized) || errors.Is(err, io.EOF) || errors.Is(err, errCancelled) {
+			if errors.Is(err, box.ErrUpgrade) || errors.Is(err, box.ErrUnauthorized) || errors.Is(err, io.EOF) || errors.Is(err, errCancelled) {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "  %s   %s\n", k.Alias, err)
@@ -474,6 +477,11 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 		}
 		if s.report.Status != "" && s.action != restoreKey && s.report.Target == db.checkTarget(k) {
 			if reportErr := a.client.Report(a.ctx, mark.ID, version, k.Fingerprint, s.report.Status, s.report.CheckedAt); reportErr != nil {
+				if errors.Is(reportErr, box.ErrUpgrade) {
+					a.server.Marks[k.Fingerprint] = mark
+					dirty = true
+					return fmt.Errorf("check not shared for %s: %w", k.Alias, reportErr)
+				}
 				if errors.Is(reportErr, box.ErrConflict) {
 					mark.Reported = s.report.CheckedAt.Format(time.RFC3339Nano)
 					fmt.Fprintln(os.Stderr, "  Newer check or changed target for", k.Alias, ". Review and verify again.")

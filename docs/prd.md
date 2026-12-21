@@ -2,7 +2,7 @@
 
 An operator at a laptop or server needs a fresh SSH identity for a specific machine or repository. For example, `sskeys --local github` on a deployment host creates a key on that host. A laptop running the same command gets its own identity.
 
-The operator chooses which public key to authorize at the destination. Local operations require no accounts, API address or network connection. The VPN panel manages one optional system tunnel. Version checks are explicit.
+The operator chooses which public key to authorize at the destination. Local operations require no accounts, API address or network connection. The VPN panel manages one optional system tunnel. Checking for new releases is explicit. Connecting to Box always checks compatibility. An unsupported pairing must name the side to update and stop before sign-in or transfer.
 
 On a supported machine the operator can install missing WireGuard tools, connect with a saved profile and check the handshake from one menu. For example, **7 → C** offers setup when needed. Exiting releases the tunnel started in that session. A new session can reuse the saved profile.
 

@@ -10,6 +10,7 @@
 - 2026-12 — Version 2 Box connection, vault backup, conflict review, full recovery and verified transfer to a replacement server.
 - 2026-12 — Version 2.1 device-bound app tokens, certificate setup, startup checks, diagnostics and keyboard menus.
 - 2026-12 — 2.2 account and local keys, server import, device checks, diagnostics and verification sync.
+- 2026-12 — Bidirectional compatibility checks for the v2.2.1 CLI and Box SSH API, including discovery, active sessions and migration.
 
 ## Current
 

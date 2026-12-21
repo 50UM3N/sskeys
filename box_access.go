@@ -69,6 +69,7 @@ func (a *app) configureBox(certificateOnly bool) error {
 	if err != nil && certificateOnly {
 		return err
 	}
+	current := s.endpoint()
 	if !certificateOnly || s.IP == "" {
 		s, err = a.configureEndpoint(s)
 		if err != nil {
@@ -78,6 +79,9 @@ func (a *app) configureBox(certificateOnly bool) error {
 	before := s.CA
 	client, err := a.verifyBox(&s, certificateOnly)
 	if err != nil {
+		if s.endpoint() == current && errors.Is(err, box.ErrUpgrade) {
+			a.observeBox(nil, err)
+		}
 		return err
 	}
 	if certificateOnly {
@@ -90,8 +94,8 @@ func (a *app) configureBox(certificateOnly bool) error {
 		client.Close()
 		return err
 	}
-	field("Catalog", paint(good, "Verified")+"   sskeys 2.1")
-	a.health = boxHealth{online: true}
+	printCatalog(client.APIVersion)
+	a.observeBox(client, nil)
 	if certificateOnly {
 		return nil
 	}
@@ -106,6 +110,9 @@ func (a *app) configureBox(certificateOnly bool) error {
 func (a *app) authenticate(s boxSettings, client *box.Client, fresh bool) error {
 	auth, err := a.authorize(client, s, fresh, false)
 	if err != nil {
+		if errors.Is(err, box.ErrUpgrade) {
+			a.observeBox(nil, err)
+		}
 		return err
 	}
 	defer clear(auth.token)
@@ -118,7 +125,6 @@ func (a *app) authenticate(s boxSettings, client *box.Client, fresh bool) error 
 		return err
 	}
 	a.access = append([]byte(nil), auth.token...)
-	a.health = boxHealth{online: true}
 	a.signedOut = false
 	field("Signed in", paint(good, client.LoginName)+"   "+client.Scope+" access")
 	return nil
@@ -245,9 +251,13 @@ func (a *app) connectBox(fresh bool) error {
 		return a.checkSession()
 	}
 	client, err := a.verifyBox(&s, false)
+	if !errors.Is(err, errCancelled) {
+		a.observeBox(client, err)
+	}
 	if err != nil {
 		return err
 	}
+	printCatalog(client.APIVersion)
 	if err = a.authenticate(s, client, fresh); err != nil {
 		client.Close()
 	}
@@ -258,12 +268,7 @@ func (a *app) connectBox(fresh bool) error {
 // operation. An early revocation stops the operation and requires sign-in.
 func (a *app) checkSession() error {
 	if time.Now().Before(a.client.ExpiresAt) {
-		err := a.client.Session(a.ctx)
-		if errors.Is(err, box.ErrUnauthorized) {
-			a.signOut()
-			a.signedOut = true
-		}
-		return err
+		return a.probeSession(a.ctx)
 	}
 	token := append([]byte(nil), a.access...)
 	defer clear(token)
@@ -272,16 +277,22 @@ func (a *app) checkSession() error {
 	a.signOut()
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 	defer cancel()
-	client, err := box.Connect(ctx, s.IP, s.Port, s.CA)
+	client, err := box.Connect(ctx, s.IP, s.Port, s.CA, version)
+	a.observeBox(client, err)
 	if err != nil {
 		return err
 	}
 	if client.CAHash != caHash {
 		client.Close()
+		a.observeBox(nil, box.ErrCertificate)
 		return box.ErrCertificate
 	}
 	if err := a.resume(ctx, client, s, token); err != nil {
 		client.Close()
+		if errors.Is(err, box.ErrUpgrade) {
+			a.observeBox(nil, err)
+			return err
+		}
 		if errors.Is(err, box.ErrUnauthorized) {
 			a.discardSaved(s, token, caHash)
 		}
@@ -298,7 +309,7 @@ func (a *app) resume(ctx context.Context, client *box.Client, s boxSettings, tok
 		return err
 	}
 	defer clear(key)
-	result, err := client.Exchange(ctx, token, key, version, "connect", "")
+	result, err := client.Exchange(ctx, token, key, "connect", "")
 	if err != nil || result.Status != "ready" || client.UserID != s.UserID || client.TokenID != s.TokenID {
 		if result.Status == "pending" {
 			cancelRequest(client, token, key, result.RequestID)
@@ -314,7 +325,7 @@ func (a *app) resume(ctx context.Context, client *box.Client, s boxSettings, tok
 }
 
 func (a *app) enroll(client *box.Client, s boxSettings, token []byte, key ed25519.PrivateKey) (box.Approval, error) {
-	result, err := client.Exchange(a.ctx, token, key, version, "connect", "")
+	result, err := client.Exchange(a.ctx, token, key, "connect", "")
 	if err != nil {
 		return result, err
 	}
@@ -334,7 +345,7 @@ func (a *app) enroll(client *box.Client, s boxSettings, token []byte, key ed2551
 			return result, errCancelled
 		}
 		fmt.Println("  Approval rotates the token and signs out the old device.")
-		result, err = client.Exchange(a.ctx, token, key, version, "replace", "")
+		result, err = client.Exchange(a.ctx, token, key, "replace", "")
 		if err != nil {
 			return result, err
 		}

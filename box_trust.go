@@ -53,7 +53,7 @@ func (a *app) configureEndpoint(s boxSettings) (boxSettings, error) {
 func (a *app) verifyBox(s *boxSettings, change bool) (*box.Client, error) {
 	field("Endpoint", "https://"+s.endpoint())
 	if !change {
-		client, err := box.Connect(a.ctx, s.IP, s.Port, s.CA)
+		client, err := box.Connect(a.ctx, s.IP, s.Port, s.CA, version)
 		if !errors.Is(err, box.ErrCertificate) {
 			return client, err
 		}
@@ -95,7 +95,7 @@ func (a *app) verifyBox(s *boxSettings, change bool) (*box.Client, error) {
 		pem, fingerprint, err = box.ParseCA(data)
 		clear(data)
 	case "3":
-		client, e := box.Connect(a.ctx, s.IP, s.Port, "")
+		client, e := box.Connect(a.ctx, s.IP, s.Port, "", version)
 		if e == nil {
 			s.CA = ""
 		}
@@ -118,7 +118,7 @@ func (a *app) verifyBox(s *boxSettings, change bool) (*box.Client, error) {
 	if !ok {
 		return nil, errCancelled
 	}
-	client, err := box.ConnectWithCA(a.ctx, s.IP, s.Port, pem)
+	client, err := box.ConnectWithCA(a.ctx, s.IP, s.Port, pem, version)
 	if err != nil {
 		return nil, err
 	}

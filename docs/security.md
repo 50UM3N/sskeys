@@ -1,5 +1,6 @@
 # Security and limitations
 
+- Compatibility checks use the TLS-verified catalog without a bearer token. A version claim alone grants no access. Box still requires an approved device, a signed challenge, a live session and the appropriate scope. A missing required operation blocks Box transfers. The CLI never follows a download URL or prints an error body supplied by the catalog.
 - The private inventory directory uses mode 0700 on Unix. Key material, inventory, VPN profile and rewritten SSH config use 0600. Windows protects these files with a DACL for the current user and LocalSystem, which reads the VPN profile.
 - Use a key passphrase unless the deployment must operate unattended. The WireGuard profile is plaintext on disk and contains a private key. Protect the machine and its backups. An administrator or malware running as this user can access local files.
 - Only paste into a trusted native terminal. Piped input and consoles without terminal support cannot guarantee hidden entry. The CLI never accepts secrets as command-line arguments. Avoid putting them in shell history.

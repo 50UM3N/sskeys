@@ -42,6 +42,20 @@ The list below the summary checks for a private file and compares the public fin
 
 The local inventory works without a server. If you already have v1 keys, keep the same user profile. Nothing uploads on startup.
 
+### Check compatibility
+
+Starting with v2.2.1, the home screen shows the Box SSH API version and whether it is compatible. Use **O → 4** or `sskeys box check` to see both versions. The initial supported range for each is v2.2.1 up to, but excluding, v2.3.0. Patch numbers can differ.
+
+| Message | What to do |
+| --- | --- |
+| **Update sskeys** | Use **9** to check releases, install a supported CLI and reopen it. |
+| **Update Box** | Ask the Box operator to update the API and dashboard together. Refresh with Enter. |
+| **Check the Box API** | Check that the catalog and version headers come from the same deployment. |
+
+An incompatible pair blocks Box sign-in and transfers. Local SSH commands and `--local` still work. Keep your existing token and keys. A pre-v2.2.1 CLI may show HTTP 426 when connecting to a newer Box. Upgrade the CLI first in that case.
+
+### Set up a device
+
 1. Deploy the matching Box API and dashboard before using 2.2 verification and extended key types. On the dashboard open **Security → Create token**, choose a unique name for this device, the needed scope and an expiry. Confirm with your Box password and save the token when shown. The default metadata scope can only list records. Choose full SSH access for two-way sync.
 2. Connect WireGuard if needed. Choose **O → 1**. Enter the server IP and HTTPS port (default 443). If prompted, enter a direct CA URL or choose a local file. Check the SHA-256 fingerprint independently with your administrator before approving it. The CLI verifies the server and catalog before keeping a copy of the CA for sskeys.
 3. Paste the app token at the hidden prompt. On first use, press **O** to open the approval link or **C** to copy it. You can use another trusted browser with access to Box. Signing in there returns you to this request. Match both the device ID and code, then approve. Wait for the terminal to confirm. Optional secure storage uses Windows Credential Manager, macOS Keychain or a Linux Secret Service. When storage is unavailable, enter the token next time.
@@ -56,7 +70,7 @@ The local inventory works without a server. If you already have v1 keys, keep th
 | `sskeys box certificate` | Verify a replacement certificate for this Box. |
 | `sskeys box token` | Enter a new app token. |
 | `sskeys box login` | Resume access for a configured server. |
-| `sskeys box check` | Diagnose VPN, TLS, catalog, account and vault access. |
+| `sskeys box check` | Check VPN, TLS, CLI and API versions, required endpoints, account and vault access. |
 | `sskeys box security` | Open the token and session controls in Box. |
 | `sskeys box list` | Read the public inventory with any approved scope. |
 | `sskeys box logout` | Sign out and forget the locally stored token. |

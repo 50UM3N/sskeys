@@ -1,6 +1,7 @@
 # Maintaining sskeys
 
 - Keep all build inputs inside the module. The release workflow runs with this folder as repository root.
+- Check both supported version ranges and every required operation before Box access. Exercise older and newer clients and servers, a missing report route and a version change during preview. Keep local commands independent of the result.
 - Keep private material out of process arguments, error text, inventory and diagnostics. Validate each new SSH or WireGuard field before serializing it.
 - Verify formatting with `gofmt -l .`, then run `go mod verify`, `go vet ./...` and `go test ./...`. The last command builds packages when there are no Go test files.
 - Exercise local commands in a temporary user profile. Check a generated identity with `ssh-keygen -lf` and the generated config with `ssh -F PATH -G ALIAS`. Use synthetic profiles for VPN parsing. The release workflow also exercises create, list, show, sync and archive on native runners.
