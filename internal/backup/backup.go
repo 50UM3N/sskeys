@@ -1,18 +1,19 @@
-// Package backup handles the portable, signed envelope for one Ed25519 seed.
+// Package backup handles the portable, signed envelope for one SSH identity.
 // File handling, destination checks and terminal prompts live in the CLI.
 package backup
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
 
+	"github.com/50UM3N/sskeys/internal/identity"
 	"golang.org/x/crypto/scrypt"
 	"golang.org/x/crypto/ssh"
 )
@@ -81,18 +82,15 @@ func derive(pass, salt []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// Seal encrypts exactly the seed. Its freshly derived public key must agree
-// with both the private key's embedded public half and the public export.
-func Seal(entry Entry, key ed25519.PrivateKey, pass []byte) ([]byte, error) {
-	if len(key) != ed25519.PrivateKeySize {
-		return nil, errors.New("expected an Ed25519 private key")
+// Seal binds a recovery secret to the corresponding canonical public key.
+func Seal(entry Entry, key crypto.Signer, pass []byte) ([]byte, error) {
+	seed, err := identity.RecoveryBytes(key)
+	if err != nil {
+		return nil, err
 	}
-	seed := key.Seed()
 	defer clear(seed)
-	derived := ed25519.NewKeyFromSeed(seed)
-	defer clear(derived)
-	public, err := ssh.NewPublicKey(derived.Public())
-	if err != nil || !key.Equal(derived) || strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public))) != entry.PublicKey {
+	public, err := ssh.NewPublicKey(key.Public())
+	if err != nil || strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public))) != entry.PublicKey {
 		return nil, errors.New("private key does not match the public key")
 	}
 	e := envelope{Format: format, Key: entry, Salt: make([]byte, 16), Nonce: make([]byte, 12)}
@@ -107,14 +105,17 @@ func Seal(entry Entry, key ed25519.PrivateKey, pass []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.Signature = ed25519.Sign(derived, message)
+	e.Signature, err = identity.Sign(key, message)
+	if err != nil {
+		return nil, err
+	}
 	return json.Marshal(e)
 }
 
 // Verified holds a signature-checked file for opening.
 type Verified struct {
 	file        envelope
-	public      ed25519.PublicKey
+	public      ssh.PublicKey
 	fingerprint string
 }
 
@@ -124,8 +125,8 @@ type Verified struct {
 func Parse(raw []byte) (Verified, error) {
 	var e envelope
 	var compact bytes.Buffer
-	if len(raw) > 4096 || json.Compact(&compact, raw) != nil || json.Unmarshal(raw, &e) != nil ||
-		e.Format != format || len(e.Salt) != 16 || len(e.Nonce) != 12 || len(e.Ciphertext) != 48 || len(e.Signature) != ed25519.SignatureSize {
+	if len(raw) > 16384 || json.Compact(&compact, raw) != nil || json.Unmarshal(raw, &e) != nil ||
+		e.Format != format || len(e.Salt) != 16 || len(e.Nonce) != 12 || len(e.Ciphertext) < 17 || len(e.Ciphertext) > 8192 || len(e.Signature) > 1024 {
 		return Verified{}, invalid
 	}
 	canonical, err := json.Marshal(e)
@@ -133,19 +134,15 @@ func Parse(raw []byte) (Verified, error) {
 		return Verified{}, invalid
 	}
 	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(e.Key.PublicKey))
-	if err != nil || pub.Type() != ssh.KeyAlgoED25519 || strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) != e.Key.PublicKey {
+	if err != nil || pub.Type() == ssh.KeyAlgoED25519 && len(e.Ciphertext) != 48 || strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) != e.Key.PublicKey {
 		return Verified{}, invalid
 	}
-	cryptoKey, ok := pub.(ssh.CryptoPublicKey)
-	if !ok {
-		return Verified{}, invalid
-	}
-	key, ok := cryptoKey.CryptoPublicKey().(ed25519.PublicKey)
+	key, keyErr := identity.Public(pub)
 	message, err := e.signed()
-	if !ok || len(key) != ed25519.PublicKeySize || err != nil || !ed25519.Verify(key, message, e.Signature) {
+	if keyErr != nil || err != nil || !identity.Verify(key, message, e.Signature) {
 		return Verified{}, invalid
 	}
-	return Verified{file: e, public: key, fingerprint: ssh.FingerprintSHA256(pub)}, nil
+	return Verified{file: e, public: pub, fingerprint: ssh.FingerprintSHA256(pub)}, nil
 }
 
 // Entry returns the signed public metadata for validation and review.
@@ -156,9 +153,9 @@ func (v Verified) Fingerprint() string { return v.fingerprint }
 
 // Open authenticates the ciphertext and derives the same public key that
 // verified the signature. Callers clear the returned private key after use.
-func (v Verified) Open(pass []byte) (ed25519.PrivateKey, error) {
+func (v Verified) Open(pass []byte) (crypto.Signer, error) {
 	e := v.file
-	if len(v.public) != ed25519.PublicKeySize {
+	if v.public == nil {
 		return nil, invalid
 	}
 	aead, err := derive(pass, e.Salt)
@@ -170,9 +167,8 @@ func (v Verified) Open(pass []byte) (ed25519.PrivateKey, error) {
 		return nil, errors.New("incorrect recovery passphrase or damaged backup")
 	}
 	defer clear(seed)
-	key := ed25519.NewKeyFromSeed(seed)
-	if !v.public.Equal(key.Public()) {
-		clear(key)
+	key, err := identity.Recover(seed, v.public)
+	if err != nil {
 		return nil, invalid
 	}
 	return key, nil

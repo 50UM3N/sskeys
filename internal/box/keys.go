@@ -3,6 +3,7 @@ package box
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 
@@ -59,6 +60,9 @@ func (k Key) validTarget() bool {
 		return false
 	}
 	switch k.Purpose {
+	case "local", "github-account":
+		return k.Host == "" && k.Port == 0 && k.ProxyJump == "" && k.Repository == "" && !k.WriteAccessRequested &&
+			(k.Purpose == "local" && k.User == "" || k.Purpose == "github-account" && sshconfig.GitHubUser(k.User))
 	case "server":
 		return k.Repository == "" && !k.WriteAccessRequested && sshconfig.CheckHostName(k.Host) == nil &&
 			sshconfig.CheckUser(k.User) == nil && sshconfig.CheckPort(k.Port) == nil &&
@@ -100,6 +104,9 @@ func (c *Client) List(ctx context.Context) ([]Key, error) {
 // Save transmits only the shared public fields, the version the operator
 // reviewed and an optional signed envelope. No secret means a metadata edit.
 func (c *Client) Save(ctx context.Context, k Key, secret *Secret) (id string, version int, vaultID string, err error) {
+	if !c.Reporting && (k.Purpose == "local" || k.Purpose == "github-account" || !strings.HasPrefix(k.PublicKey, "ssh-ed25519 ")) {
+		return "", 0, "", errors.New("upgrade Box to 2.2 before transferring this identity")
+	}
 	if k.Purpose == "github" && k.Host == "github.com" && k.User == "git" && k.Port == 22 {
 		k.Host, k.User, k.Port = "", "", 0
 	}

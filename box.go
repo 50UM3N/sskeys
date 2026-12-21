@@ -36,6 +36,7 @@ type boxSettings struct {
 }
 
 type syncMark struct {
+	Reported string `json:"reported,omitempty"`
 	ID       string `json:"id"`
 	VaultID  string `json:"vaultId"`
 	Metadata string `json:"metadata"`

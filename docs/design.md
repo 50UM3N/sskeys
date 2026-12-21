@@ -22,7 +22,7 @@ The HTTPS catalog at `GET /api/sskeys/catalog` advertises version 2. A 2.1 clien
 
 - The account wrapper uses a random 16-byte salt, PBKDF2-HMAC-SHA256 with 600000 iterations and a 32-byte result to protect a random 32-byte key. AES-256-GCM authenticates the UTF-8 string `sskeys-v2:wrap:` followed by the account id.
 - The vault key encrypts UTF-8 JSON containing the original OpenSSH file in `privateKey`, the SSH `passphrase` (empty if unprotected) and RFC3339 `createdAt`. The authenticated data is `sskeys-v2:secret:` followed by the public SHA-256 fingerprint. Both layers use fresh 12-byte nonces, appended 16-byte tags and standard padded base64.
-- Ed25519 signs the authenticated data string, encoded nonce and encoded ciphertext separated by LF. The CLI verifies the signature, unlocks the file and matches its public identity. Public destination settings can change independently and need review.
+- The SSH identity signs the authenticated data string, encoded nonce and encoded ciphertext separated by LF. The CLI verifies the signature, unlocks the file and matches its public identity. Public destination settings can change independently and need review.
 - `~/.sskeys/box.json` keeps the selected server, CA path, login, account id, grant id, optional credential-store reference, offline preference, last transfer time and per-fingerprint marks. A mark combines the public record id, metadata digest, local file digest and the account's remote vault entry id. A write requires the exact Box revision previewed by the operator. Version zero creates a new identity.
 
 ```mermaid
@@ -49,20 +49,32 @@ Terminal prompts retry an invalid field using the same validation as the stored 
 
 The managed OpenSSH comparison uses the same `readConfig` and `render` as a write. For example, changing the port in the generated block causes `sskeys status` to report `Out of sync` until a sync or another alias write. The check does not evaluate the user's SSH config.
 
+## Verification and interoperability
+
+`github-account` stores the expected login in `user`. Its OpenSSH alias always connects as `git@github.com` on port 22. The optional device-local `defaultGitHub` flag adds `github.com` to the same Host line. Neither the flag nor the check log participates in portable metadata. A `local` record creates no Host line. Legacy `server` and `github` records retain their original hashes.
+
+On discovery, the exact optional operation `POST /api/sskeys/keys/{id}/verification` enables `?extended=1` on the list call. Older servers retain legacy Ed25519 sync. The preview separates a report from a vault write. A report contains only `version`, `fingerprint`, `status` and UTC `checkedAt`. The receiving server derives the approved device and login. Newer remote checks or changed versions require another check. Reports neither change the key version nor trigger a new private upload. A failed report cannot undo a saved key.
+
+`checks.json` keeps up to 20 local outcomes per fingerprint. A digest binds each result to the target and to every managed jump in the route. The latest eligible check is sent once per Box sync mark. Startup uses a four-second context across expired checks. A manual probe allows ten seconds per connection attempt, with a fresh handshake after a first-use decision. An optional account repository test has a narrower scope than the account record and stays out of its history.
+
+The vault and independent recovery signatures use the same algorithm selection, with the original message and field order for each format. The Box device proof remains Ed25519 regardless of the managed key type.
+
 ## Public export
 
-`sskeys export ALIAS` writes one newline-terminated JSON object to standard output. Every record includes `alias`, `purpose` and `publicKey`. The latter is a single OpenSSH Ed25519 line with a regenerated `sskeys-ALIAS` comment.
+`sskeys export ALIAS` writes one newline-terminated JSON object to standard output. Every record includes `alias`, `purpose` and `publicKey`. The latter is a single OpenSSH public line with a regenerated `sskeys-ALIAS` comment.
 
 | Purpose | Additional fields | Example |
 | --- | --- | --- |
+| `github-account` | `user` | `example-dev` |
+| `local` | None | Unassigned key |
 | `server` | `host`, `user`, `port`, optional `proxyJump` | `staging.example.org`, `deploy`, `22`, `bastion` |
 | `github` | `repository`, `writeAccessRequested` | `example/project`, `false` |
 
-The write flag is explicit even when false. A missing jump alias is omitted. The receiving inventory can derive the SHA-256 fingerprint from the OpenSSH public blob and compare it to the fingerprint from `sskeys show ALIAS`. An archived or unknown alias, invalid inventory or mismatched public key fails before emitting JSON.
+For deploy keys the write flag is explicit even when false. A missing jump alias is omitted. The receiving inventory can derive the SHA-256 fingerprint from the OpenSSH public blob and compare it to the fingerprint from `sskeys show ALIAS`. An archived or unknown alias, invalid inventory or mismatched public key fails before emitting JSON.
 
 ## Encrypted recovery file
 
-`sskeys backup staging staging.sskeys.json` creates one UTF-8 JSON object. The v1 reader accepts up to 4096 bytes and compares the whitespace-compacted input to the canonical encoding. Preserve the order below. Duplicate, unrecognised, null or empty optional fields are invalid.
+`sskeys backup staging staging.sskeys.json` creates one UTF-8 JSON object. The v1 reader accepts up to 16 KiB and compares the whitespace-compacted input to the canonical encoding. Preserve the order below. Duplicate, unrecognised, null or empty optional fields are invalid.
 
 | Field in order | Value |
 | --- | --- |
@@ -70,11 +82,11 @@ The write flag is explicit even when false. A missing jump alias is omitted. The
 | `key` | `alias`, `purpose`, `publicKey`, followed by the applicable fields from the public export table in that order. The public line has no comment. |
 | `salt` | 16 random bytes |
 | `nonce` | 12 random bytes |
-| `ciphertext` | 32 encrypted seed bytes and the 16-byte GCM tag |
-| `signature` | 64 Ed25519 signature bytes |
+| `ciphertext` | Encrypted Ed25519 seed (32 bytes) or PKCS#8 DER for RSA and ECDSA, followed by a 16-byte GCM tag. Maximum 8192 bytes total. |
+| `signature` | Ed25519 (64 bytes), RSA PKCS#1 v1.5 with SHA-256, or ECDSA with SHA-256 and fixed-width IEEE P1363 r and s |
 
 Binary fields use standard padded base64. [scrypt.Key](https://pkg.go.dev/golang.org/x/crypto/scrypt#Key) derives 32 bytes from the recovery passphrase and salt with `N=131072`, `r=8`, `p=1`. [AES-256-GCM](https://pkg.go.dev/crypto/cipher#NewGCM) uses the UTF-8 format string as associated data.
 
-The [Ed25519 signature](https://pkg.go.dev/crypto/ed25519#Verify) covers the UTF-8 format string, compact JSON of `key`, and the base64 values of `salt`, `nonce` and `ciphertext`, in that order, joined by LF with no final LF. For example, a JavaScript verifier can reconstruct the message with `[format, JSON.stringify(key), salt, nonce, ciphertext].join("\n")` after rebuilding the ordered key fields.
+The identity signature covers the UTF-8 format string, compact JSON of `key`, and the base64 values of `salt`, `nonce` and `ciphertext`, in that order, joined by LF with no final LF. For example, a JavaScript verifier can reconstruct the message with `[format, JSON.stringify(key), salt, nonce, ciphertext].join("\n")` after rebuilding the ordered key fields.
 
-The restore command verifies the signature, checks both the signed alias and any new alias, and asks the operator to confirm the fingerprint and destination. It derives the public key from the decrypted seed and compares it to the signer before creating the new encrypted OpenSSH file. The inventory's creation time is the time of restoration on that machine.
+The restore command verifies the signature, checks both the signed alias and any new alias, and asks the operator to confirm the fingerprint and destination. It derives the public key from the decrypted key and compares it to the signer before creating the new encrypted OpenSSH file. The inventory's creation time is the time of restoration on that machine.

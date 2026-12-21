@@ -1,12 +1,18 @@
 # sskeys
 
-Create and manage SSH keys for servers and GitHub repositories on this machine. The menu shows your inventory, OpenSSH aliases, WireGuard and Box independently. Version 2.1 adds device approval and app tokens for an optional Box vault.
+Manage SSH keys on your machine. Version 2.2 separates GitHub account keys for development from per-repository deployment keys. Test access from this machine, keep working offline, or back up to a compatible Box with an approved app token.
 
 ```text
 sskeys                                 Open the menu
 sskeys status                          Check keys, OpenSSH settings and the tunnel
 sskeys --local server                  Create a server login key without the VPN panel
 sskeys --local github                  Create a repository deploy key without the VPN panel
+sskeys account                         Create a GitHub account identity
+sskeys import                          Verify an existing server identity before saving
+sskeys local                           Create an unassigned key
+sskeys verify staging                  Test a saved key against its destination
+sskeys verify --all                    Check every active destination
+sskeys doctor                          Inspect local SSH configuration and identity files
 sskeys list                            See local keys and their purposes
 sskeys show staging                    Print the public key and setup instructions
 sskeys export staging                  Print a public JSON record for an inventory
@@ -36,7 +42,7 @@ The list below the summary checks for a private file and compares the public fin
 
 The local inventory works without a server. If you already have v1 keys, keep the same user profile. Nothing uploads on startup.
 
-1. Deploy the matching Box API and dashboard before connecting a 2.1 client. On the dashboard open **Security → Create token**, choose a unique name for this device, the needed scope and an expiry. Confirm with your Box password and save the token when shown. The default metadata scope can only list records. Choose full SSH access for two-way sync.
+1. Deploy the matching Box API and dashboard before using 2.2 verification and extended key types. On the dashboard open **Security → Create token**, choose a unique name for this device, the needed scope and an expiry. Confirm with your Box password and save the token when shown. The default metadata scope can only list records. Choose full SSH access for two-way sync.
 2. Connect WireGuard if needed. Choose **O → 1**. Enter the server IP and HTTPS port (default 443). If prompted, enter a direct CA URL or choose a local file. Check the SHA-256 fingerprint independently with your administrator before approving it. The CLI verifies the server and catalog before keeping a copy of the CA for sskeys.
 3. Paste the app token at the hidden prompt. On first use, press **O** to open the approval link or **C** to copy it. You can use another trusted browser with access to Box. Signing in there returns you to this request. Match both the device ID and code, then approve. Wait for the terminal to confirm. Optional secure storage uses Windows Credential Manager, macOS Keychain or a Linux Secret Service. When storage is unavailable, enter the token next time.
 4. Choose **P** to back up all managed keys. Review the destinations and archived entries. Approving sends the public settings and an encrypted copy of each private key with its SSH passphrase. Unlock previously protected keys when prompted. A failure on one key leaves successful transfers in place.
@@ -112,11 +118,53 @@ Run `sskeys version` to see the current build. `sskeys check-update` explicitly 
 
 For direct use, `sskeys vpn up` stays open until Enter, Ctrl+C or end of input. `sskeys vpn setup` imports or replaces a profile. `sskeys vpn status` is read-only. A failed handshake closes a newly started tunnel. If a previous version left a tunnel running, inspect it and use **Disconnect** or `sskeys vpn down` to remove it explicitly. For forced shutdowns see [cleanup limitations](docs/security.md#wireguard-session).
 
+## Choose an identity
+
+| Menu | Where to run it | What gets access |
+| --- | --- | --- |
+| **2 → 1** GitHub account | Development computer | Repositories available to one GitHub user |
+| **2 → 2** Deploy key | Deployment machine | One repository |
+| **1 → 1** Server login | Machine you connect from | One remote SSH user |
+| **1 → 2** Import | Machine holding the provider key | The server user tested during setup |
+| **1 → 3** Restore | Approved machine with vault read access | Identities selected from Box |
+| **1 → 4** Local only | Any machine | No destination until assigned with **5** |
+
+An interactive creation saves the new key first so you can safely install the public line. Answer **yes** after installing it. A failed check offers retry, public line, edit or verify later. Declining a test leaves the new key available. Existing scripted creation commands keep their original inputs and do not start a network check. Use `sskeys verify ALIAS` separately.
+
+## GitHub account
+
+Run `sskeys account` and enter your GitHub username. For example, choose `gh-work` as the alias. Under [GitHub SSH keys](https://github.com/settings/keys) choose **New SSH key → Authentication Key**. Paste only the full public line. Confirm in the terminal to check the account. Accept invitations and [authorize the key for SSO](https://docs.github.com/en/enterprise-cloud@latest/authentication/authenticating-with-single-sign-on/authorizing-an-ssh-key-for-use-with-single-sign-on) as required by each organization.
+
+```sh
+sskeys verify gh-work example/site
+git clone git@gh-work:example/site.git
+sskeys link gh-work ./site
+```
+
+**V → 3** tests one repository without changing the account's verification result. **L** reviews an existing checkout's GitHub origin and can set the commit name and email just for that checkout. Another account can have a different alias. Choose **2 → 3** or `sskeys default gh-work` to use this identity with ordinary `git@github.com:example/site.git` URLs. Choose **2 → 4** or `sskeys default --none` to remove this override. The default is specific to this device. Explicit conflicting SSH aliases block a change.
+
+## Check access
+
+Choose **V** or `sskeys checks`. Use **1** for one key, **2** for all active destinations, **3** for an account repository, **4** for local history and **5** for automatic checks. **C** copies the connection or clone command, **P** the public key. On a terminal without clipboard support, copy the printed line. From the main menu **D** checks key files and managed aliases without connecting.
+
+Checks expire after seven days. Startup refresh is opt-in. It has a four-second total budget, skips locked keys, and runs only for previously checked destinations. It is disabled by `--local` and **O → F**. Manual checks contact the selected destination. Use **P** or **X** on the main menu to review and sync the latest results to Box. Reports need a compatible Box, a Backup or Full token, and a copy in your vault. A report can sync without reuploading an unchanged key.
+
+| Result | Next action |
+| --- | --- |
+| Verified | Check the recorded destination and use the printed alias. |
+| Unverified or expired | Run a new check on the device with this key. |
+| Access denied | Check the user, installed public line, permissions and any required extra authentication. |
+| Identity mismatch | Compare the account or repository with the one holding the public key. |
+| Host key changed | Stop and verify the new fingerprint independently with the administrator. |
+| Unreachable | Check the VPN, route, host and port. Keep the existing key. |
+
 ## Server login
 
 Run `sskeys server`. Choose an alias such as `staging`, enter the IP or DNS name, SSH user, port and optional jump host alias. Enter a passphrase to protect the new Ed25519 private key. Empty passphrases require confirmation.
 
-Have an authorized administrator append the **public** line printed by sskeys to the target user's `~/.ssh/authorized_keys`. Keep existing access until the new login works. Connect with `ssh staging`.
+Have an authorized administrator append the **public** line printed by sskeys to the target user's `~/.ssh/authorized_keys`. Keep existing access until the new login works. At first contact compare the host fingerprint against the server console or administrator before allowing a hashed entry in `~/.ssh/known_hosts`. Connect with `ssh staging` after verification. A verification through a jump host requires a managed server alias for each hop.
+
+For a preconfigured VPS, use `sskeys import`. Pick a private key file or use the hidden paste in a native terminal and type `END` on its own line. Enter its passphrase if prompted. OpenSSH and compatible PEM files can contain Ed25519, two-prime RSA (2048–8192 bits), or NIST P-256, P-384 or P-521 ECDSA. Encrypted PKCS#8 files are unsupported. The import keeps the original in place and saves a managed OpenSSH copy only after authentication succeeds and you approve. A duplicate fingerprint, even in the archive, prevents a second import.
 
 ```sh
 sskeys show staging
@@ -130,7 +178,7 @@ Run `sskeys github` and supply a repository URL such as `https://github.com/exam
 
 Open the repository's **Settings → Deploy keys → Add deploy key** and paste only the public line. Select **Allow write access** if this key needs to push. The local access choice records your intent. GitHub grants the actual permissions. See [GitHub's deploy key guide](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys).
 
-For a new checkout, use the alias URL printed by sskeys.
+Confirm in sskeys after adding the key. It checks [which identity GitHub recognized](https://docs.github.com/en/authentication/troubleshooting-ssh/error-key-already-in-use) and reads the matching repository reference advertisement. It never pushes to test write access. For a new checkout, use the alias URL printed by sskeys.
 
 ```sh
 git clone git@gh-example-project:example/project.git
@@ -166,7 +214,7 @@ sskeys backup staging staging.sskeys.json
 
 Unlock the existing SSH key if prompted. Enter a **separate recovery passphrase** twice, 12 to 256 bytes. Use a long, unique passphrase and keep it separate from the backup. Losing it makes the encrypted backup unusable.
 
-The file contains the encrypted private seed, public key and destination, signed by the SSH identity. **The destination and public key remain readable.** The command creates a local file. Transfer only that file to trusted backup storage. Keep the original key until you have tested recovery.
+The file contains the encrypted key material, public key and destination, signed by the SSH identity. **The destination and public key remain readable.** The command creates a local file. Transfer only that file to trusted backup storage. Keep the original key until you have tested recovery.
 
 On a new machine, use **R  Restore backup** or run
 
@@ -186,7 +234,8 @@ See the [recovery format](docs/design.md#encrypted-recovery-file) and [security 
 | Location | Contents |
 | --- | --- |
 | `~/.sskeys/keys.json` | Purpose, alias, connection settings or repository, key filename, fingerprint and creation time |
-| `~/.sskeys/id_ed25519_*` | Private keys and their `.pub` companions |
+| `~/.sskeys/checks.json` | Per-device results and startup preference |
+| `~/.sskeys/id_ed25519_*` and `~/.sskeys/id_ssh_*` | Private keys and their `.pub` companions |
 | `~/.sskeys/sskeys.conf` | Saved WireGuard client profile, including its private key |
 | `~/.ssh/config` | A managed section above the existing OpenSSH settings |
 

@@ -20,24 +20,24 @@ func (a *app) newKey(purpose string) error {
 	if err != nil {
 		return err
 	}
-	k := record{Purpose: purpose, Port: 22}
+	k := record{Purpose: purpose}
 	suggestion := ""
-	if purpose == "github" {
-		heading("New GitHub deploy key")
-		_, err = a.checked("GitHub URL or owner/repository", "", func(input string) error {
-			repo, err := parseRepo(input)
-			k.Repo = repo
-			return err
-		})
-		if err != nil {
+	switch purpose {
+	case "github", "github-account":
+		if err := a.githubDetails(&k); err != nil {
 			return err
 		}
-		k.Host, k.User = "github.com", "git"
 		suggestion = "gh-" + strings.ReplaceAll(k.Repo, "/", "-")
-		if len(suggestion) > 128 || strings.HasSuffix(suggestion, ".") {
+		if purpose == "github-account" {
+			suggestion = "gh-" + k.User
+		}
+		if sshconfig.CheckAlias(suggestion) != nil {
 			suggestion = ""
 		}
-	} else {
+	case "local":
+		heading("New local key")
+	case "server":
+		k.Port = 22
 		heading("New server login key")
 	}
 	k.Alias, err = a.checked("SSH alias", suggestion, func(alias string) error {
@@ -53,19 +53,19 @@ func (a *app) newKey(purpose string) error {
 		if err = a.serverDetails(&k); err != nil {
 			return err
 		}
-	} else {
+	} else if purpose == "github" {
 		k.Write, err = a.confirm("Will this deployment need push access?")
 		if err != nil {
 			return err
 		}
 	}
-	if err = sshconfig.Validate(k.host(a.dir)); err != nil {
+	if err = k.validateTarget(a.dir); err != nil {
 		return err
 	}
 	fmt.Println()
 	field("Alias", k.Alias)
 	field("Destination", k.target())
-	fmt.Println("  This saves an Ed25519 key pair and an SSH alias on this machine.")
+	fmt.Println("  This saves an Ed25519 key pair on this machine.")
 	pass, err := a.passphrase("Key passphrase (hidden, Enter for none)", nil)
 	if err != nil {
 		return err
@@ -79,7 +79,7 @@ func (a *app) newKey(purpose string) error {
 	defer func() {
 		lock.Close()
 		if saved.File != "" {
-			a.offerUpload(saved, pass)
+			a.afterSave(saved, pass, true)
 		}
 	}()
 	db, err = a.load()
@@ -90,9 +90,9 @@ func (a *app) newKey(purpose string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(paint(good, "  Key and SSH alias saved."))
+	fmt.Println(paint(good, "  Key saved locally."))
 	saved = k
-	return a.show(k)
+	return a.setup(k, !a.tty)
 }
 
 // serverDetails shares prompts between creation and editing. A single
@@ -129,7 +129,9 @@ func (a *app) serverDetails(k *record) error {
 }
 
 // show separates the single copyable public line from the setup commands.
-func (a *app) show(k record) error {
+func (a *app) show(k record) error { return a.setup(k, true) }
+
+func (a *app) setup(k record, commands bool) error {
 	public, err := a.publicLine(k)
 	if err != nil {
 		return err
@@ -139,9 +141,14 @@ func (a *app) show(k record) error {
 	field("Created", k.Created.Format("2006-01-02"))
 	field("Fingerprint", k.Fingerprint)
 	fmt.Printf("\n  %s\n%s\n\n", paint(bold, "Public key"), public)
-	if k.Purpose == "server" {
+	if k.Purpose == "local" {
+		fmt.Println("  No destination. Use sskeys edit " + k.Alias + " to assign a server.")
+	} else if k.Purpose == "github-account" {
+		field("Add key", "https://github.com/settings/keys")
+		fmt.Println("  Choose Authentication Key. For an SSO organization, use Configure SSO.")
+	} else if k.Purpose == "server" {
 		fmt.Printf("  Ask the administrator to add this line to %s's ~/.ssh/authorized_keys.\n", k.User)
-		field("Connect", "ssh "+k.Alias)
+
 	} else {
 		fmt.Printf("  Add the public key at https://github.com/%s/settings/keys\n  Use %s as the title. ", k.Repo, k.Alias)
 		if k.Write {
@@ -149,12 +156,31 @@ func (a *app) show(k record) error {
 		} else {
 			fmt.Println("Leave 'Allow write access' off for read-only use.")
 		}
+	}
+	if commands {
+		a.commands(k)
+	}
+	if k.Purpose != "local" {
+		field("Verify", "sskeys verify "+k.Alias)
+	}
+	field("Public JSON", "sskeys export "+k.Alias)
+	return nil
+}
+
+func (a *app) commands(k record) {
+	switch k.Purpose {
+	case "local":
+		return
+	case "server":
+		field("Connect", "ssh "+k.Alias)
+	case "github-account":
+		field("Clone", "git clone git@"+k.Alias+":OWNER/REPO.git")
+		field("Link", "sskeys link "+k.Alias+" .")
+	case "github":
 		field("Clone", "git clone "+k.remote())
 		field("Link", "sskeys link "+k.Alias+" .")
 		field("Manual", "git remote set-url origin "+k.remote())
 	}
-	field("Public JSON", "sskeys export "+k.Alias)
-	return nil
 }
 
 // publicEntry selects only the validated public destination for transfer.
@@ -184,7 +210,7 @@ func (a *app) withKey(cmd string, args []string) error {
 		defer func() {
 			lock.Close()
 			if saved.File != "" {
-				a.offerUpload(saved, nil)
+				a.afterSave(saved, nil, false)
 			}
 		}()
 	}
@@ -209,14 +235,27 @@ func (a *app) withKey(cmd string, args []string) error {
 	case "backup":
 		return a.backup(*k, args[1])
 	case "edit":
-		if k.Purpose != "server" {
-			return errors.New("only server login settings can be edited")
-		}
 		heading("Edit " + k.Alias)
-		if err := a.serverDetails(k); err != nil {
-			return err
+		if k.Purpose == "github" || k.Purpose == "github-account" {
+			if err := a.githubDetails(k); err != nil {
+				return err
+			}
+			if k.Purpose == "github" {
+				k.Write, err = a.confirm("Will this deployment need push access?")
+				if err != nil {
+					return err
+				}
+			}
+		} else {
+			k.Purpose = "server"
+			if k.Port == 0 {
+				k.Port = 22
+			}
+			if err := a.serverDetails(k); err != nil {
+				return err
+			}
 		}
-		if err := sshconfig.Validate(k.host(a.dir)); err != nil {
+		if err := k.validateTarget(a.dir); err != nil {
 			return err
 		}
 	case "archive":
@@ -227,6 +266,7 @@ func (a *app) withKey(cmd string, args []string) error {
 		}
 		heading("Archive " + k.Alias)
 		fmt.Println("  Both key files stay on disk. Revoke access separately on GitHub or the server.")
+		k.Default = false
 		k.Archived = true
 	case "link":
 		dir := "."

@@ -13,3 +13,5 @@
 
 - Test setup against a temporary HTTPS server with a separate CA. Verify that rejecting trust or approval preserves local keys and that the exact terminal fingerprint matches the browser. Keep links free of credentials. Check device replacement invalidates previous sessions, token scopes are enforced on the server, and offline and `--local` do not contact Box automatically.
 - Never store an app token in a file. Exercise secure-store refusal and unavailability as well as opt-in, automatic resume and logout with a disposable account. Keep the separate installation key out of all backup and migration paths. Test arrow keys and line-mode menus independently.
+
+- Exercise `verify` against disposable host keys, changed fingerprints, unauthenticated servers, incorrect identities, jump chains and a read-only repository stand-in. Check that startup never asks for passwords and respects offline preferences. Use a temporary profile to confirm that an unsuccessful import creates no saved identity. Round-trip every supported algorithm through recovery and Box, and verify that unchanged sync can send a check without rewriting key material.

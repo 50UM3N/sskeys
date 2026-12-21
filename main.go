@@ -20,7 +20,7 @@ import (
 	"golang.org/x/term"
 )
 
-var version = "v2.1.0-dev"
+var version = "v2.2.0-dev"
 
 //go:embed THIRD_PARTY_LICENSE.txt
 var goLicense string
@@ -32,10 +32,17 @@ const help = `sskeys [--local] [COMMAND]
 Create
   server           Create a server login key and SSH alias
   github           Create a GitHub deploy key and SSH alias
+  account          Create a GitHub development identity
+  import           Verify and import an existing server key
+  local            Generate a key without a destination
 
 Inspect
   status           Check local key files, managed aliases and WireGuard
   list             List active and archived keys
+  verify ALIAS [REPO]  Test the exact key (optional repo for an account)
+  verify --all     Test all active destinations
+  checks           View history or configure startup checks
+  doctor           Diagnose SSH configuration and key files
   show ALIAS       Show the public key and setup instructions
   export ALIAS     Write one public key and its destination as JSON
 
@@ -60,8 +67,9 @@ Box
   box offline      Stay local until the next explicit connection
 
 Manage
-  edit ALIAS       Change a server's host, user, port or jump host
+  edit ALIAS       Assign a local key or edit a destination
   link ALIAS [DIR] Set a matching checkout's origin after confirmation
+  default ALIAS    Use an account for github.com (--none to reset)
   archive ALIAS    Remove a managed alias and keep both key files
   sync             Rebuild managed SSH aliases from the inventory
 
@@ -136,8 +144,7 @@ func (a *app) execute(args []string) (err error) {
 	return err
 }
 
-// run dispatches direct commands without opening the menu. Only the two
-// creation shortcuts offer the optional VPN step before prompting for a key.
+// run dispatches direct commands. Destination setup offers an optional VPN.
 func (a *app) run(args []string) error {
 	local := len(args) > 0 && args[0] == "--local"
 	if local {
@@ -171,8 +178,17 @@ func (a *app) run(args []string) error {
 			return a.list()
 		case "sync":
 			return a.sync()
-		case "server", "github":
-			if !local {
+		case "doctor":
+			return a.doctor()
+		case "checks":
+			return a.checkMenu()
+		case "import":
+			return a.importServer()
+		case "server", "github", "account", "local":
+			if cmd == "account" {
+				cmd = "github-account"
+			}
+			if !local && cmd != "local" {
 				if err := a.startVPN(); err != nil {
 					return err
 				}
@@ -187,6 +203,14 @@ func (a *app) run(args []string) error {
 		return a.boxAction(strings.Join(args, ""))
 	}
 	switch cmd {
+	case "verify":
+		if len(args) == 1 || len(args) == 2 && args[0] != "--all" {
+			return a.verifyCommand(args[0], strings.Join(args[1:], ""))
+		}
+	case "default":
+		if len(args) == 1 {
+			return a.setDefault(args[0])
+		}
 	case "backup":
 		if len(args) == 2 {
 			return a.withKey(cmd, args)

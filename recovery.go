@@ -2,15 +2,14 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/50UM3N/sskeys/internal/backup"
+	"github.com/50UM3N/sskeys/internal/identity"
 	"github.com/50UM3N/sskeys/internal/private"
-	"github.com/50UM3N/sskeys/internal/sshconfig"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -37,20 +36,19 @@ func (a *app) backup(k record, path string) error {
 	defer clear(raw)
 	var current []byte
 	var protected *ssh.PassphraseMissingError
-	parsed, err := ssh.ParseRawPrivateKey(raw)
+	key, err := identity.Parse(raw, nil, k.Fingerprint)
 	if errors.As(err, &protected) {
 		current, err = a.secret("Current SSH passphrase (hidden)", false)
 		if err != nil {
 			return err
 		}
 		defer clear(current)
-		parsed, err = ssh.ParseRawPrivateKeyWithPassphrase(raw, current)
+		key, err = identity.Parse(raw, current, k.Fingerprint)
 	}
-	key, ok := parsed.(*ed25519.PrivateKey)
-	if err != nil || !ok {
-		return errors.New("could not unlock the local OpenSSH Ed25519 private key")
+	if err != nil {
+		return err
 	}
-	defer clear(*key)
+	defer identity.Clear(key)
 	fmt.Println("  Choose a separate recovery passphrase of 12 to 256 bytes.")
 	fmt.Println("  Keep it somewhere safe. You will need it to restore this backup.")
 	pass, err := a.passphrase("New recovery passphrase (hidden)", func(next []byte) error {
@@ -66,7 +64,7 @@ func (a *app) backup(k record, path string) error {
 		return err
 	}
 	defer clear(pass)
-	data, err := backup.Seal(entry, *key, pass)
+	data, err := backup.Seal(entry, key, pass)
 	if err != nil {
 		return err
 	}
@@ -92,7 +90,7 @@ func (a *app) restoredRecord(file backup.Verified, alias string) (record, error)
 		}
 		k.Host, k.User, k.Port = "github.com", "git", 22
 		k.Repo, k.Write = entry.Repository, *entry.Write
-	case "server":
+	case "github-account", "local", "server":
 		if entry.Repository != "" || entry.Write != nil {
 			return record{}, errors.New("invalid server destination in backup")
 		}
@@ -102,7 +100,7 @@ func (a *app) restoredRecord(file backup.Verified, alias string) (record, error)
 	}
 	if alias != "" {
 		k.Alias = alias
-		if err := sshconfig.Validate(k.host(a.dir)); err != nil {
+		if err := k.validateTarget(a.dir); err != nil {
 			return record{}, err
 		}
 	}
@@ -157,7 +155,7 @@ func (a *app) restore(path, alias string) error {
 	if err != nil {
 		return err
 	}
-	defer clear(key)
+	defer identity.Clear(key)
 	local, err := a.passphrase("New local SSH passphrase (hidden)", func(next []byte) error {
 		if len(bytes.TrimSpace(next)) == 0 || bytes.Equal(pass, next) {
 			return errors.New("enter a nonempty SSH passphrase different from the recovery passphrase")
@@ -176,7 +174,7 @@ func (a *app) restore(path, alias string) error {
 	defer func() {
 		lock.Close()
 		if saved.File != "" {
-			a.offerUpload(saved, local)
+			a.afterSave(saved, local, false)
 		}
 	}()
 	db, err = a.load()

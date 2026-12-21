@@ -18,6 +18,7 @@ import (
 // A step is keyed by the public fingerprint, never by a reusable SSH alias.
 // The two sides of a conflict stay separate until the operator chooses.
 type syncStep struct {
+	report          checkEntry
 	local           record
 	remote          box.Key
 	fileHash        string
@@ -96,6 +97,7 @@ func digest(data []byte) string {
 // settingsHash includes only fields that round trip to the portable SSH
 // inventory. An installation confirmation or VPN timer is local to Box.
 func settingsHash(k record) string {
+	k.Default = false
 	k.Created = time.Time{}
 	k.File = ""
 	data, _ := json.Marshal(k)
@@ -290,7 +292,7 @@ func (a *app) preview(steps []syncStep) (bool, error) {
 		fmt.Println("  No matching keys. Restore includes only this account's Box vault.")
 		return false, nil
 	}
-	var uploads, restores, skipped int
+	var uploads, restores, skipped, reports int
 	for i := range steps {
 		s := &steps[i]
 		if s.action == reviewKey {
@@ -314,12 +316,19 @@ func (a *app) preview(steps []syncStep) (bool, error) {
 			skipped++
 		}
 		field(s.action, describe(k))
+		if (s.action == uploadKey || s.action == unchanged) && s.report.Status != "" {
+			field("Report", checkLabels[s.report.Status]+"   "+s.report.CheckedAt.Local().Format(time.RFC3339))
+			reports++
+		}
 		if s.action == restoreKey {
 			field("Fingerprint", k.Fingerprint)
 		}
 	}
 	fmt.Printf("\n  %d upload   %d restore   %d unchanged or skipped\n", uploads, restores, skipped)
-	if uploads+restores == 0 {
+	if reports > 0 {
+		fmt.Printf("  Share %d device check(s) with Box. Backup and access are independent.\n", reports)
+	}
+	if uploads+restores+reports == 0 {
 		return false, nil
 	}
 	if uploads > 0 {
@@ -343,7 +352,26 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	var restored []record
+	var db inventory
+	defer func() {
+		lock.Close()
+		if !a.tty || len(restored) == 0 || a.ctx.Err() != nil {
+			return
+		}
+		ok, err := a.confirm(fmt.Sprintf("Verify %d restored destination(s) on this machine?", len(restored)))
+		if err == nil && ok {
+			for _, k := range restored {
+				if err := a.verifyOne(db, k, nil, "", true); err != nil {
+					if errors.Is(err, errCancelled) || a.ctx.Err() != nil {
+						break
+					}
+					fmt.Fprintln(os.Stderr, err)
+				}
+			}
+			fmt.Println("  Use Box sync to share these checks.")
+		}
+	}()
 	current, err := a.boxSettings()
 	if err != nil {
 		return err
@@ -352,13 +380,29 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 		return errors.New("Box preferences changed, sign in again")
 	}
 	a.server = current
-	db, err := a.load()
+	db, err = a.load()
 	if err != nil {
 		return err
 	}
 	steps, err := a.planTransfer(db, rows, mode, only)
 	if err != nil {
 		return err
+	}
+	if mode != "restore" && a.client.Reporting && (a.client.Scope == "backup" || a.client.Scope == "full") {
+		checks, readErr := a.loadChecks()
+		if readErr != nil {
+			fmt.Fprintln(os.Stderr, "  Skipping checks:", readErr)
+		}
+		for i := range steps {
+			k := steps[i].local
+			if k.File == "" || k.Archived || k.Purpose == "local" {
+				continue
+			}
+			item := checks.last(db, k)
+			if item.fresh() && item.Status != "unverified" && item.CheckedAt.Format(time.RFC3339Nano) != a.server.Marks[k.Fingerprint].Reported {
+				steps[i].report = item
+			}
+		}
 	}
 	ok, err := a.preview(steps)
 	if err != nil || !ok {
@@ -373,8 +417,9 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 	}
 	var failure error
 	complete := 0
+	dirty := false
 	defer func() {
-		if complete > 0 {
+		if complete > 0 || dirty {
 			a.server.LastSync = time.Now().UTC()
 			if err := a.writeBox(a.server); err != nil {
 				result = errors.Join(result, fmt.Errorf("could not save sync state for completed keys: %w", err))
@@ -387,13 +432,24 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 		}
 		var k record
 		var mark syncMark
+		version := s.remote.Version
 		switch s.action {
+		case unchanged:
+			if s.report.Status == "" {
+				continue
+			}
+			k = s.local
+			mark = a.server.Marks[k.Fingerprint]
+			err = nil
 		case uploadKey:
 			k = s.local
 			mark, err = a.pushKey(s, knownPass)
+			version++
+			mark.Reported = a.server.Marks[k.Fingerprint].Reported
 		case restoreKey:
 			k = fromBox(s.remote)
 			mark, err = a.pullKey(&db, s)
+			mark.Reported = a.server.Marks[k.Fingerprint].Reported
 		default:
 			continue
 		}
@@ -405,9 +461,38 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 			failure = errors.New("some keys still need attention, compare again before retrying")
 			continue
 		}
+		if s.action == restoreKey && !k.Archived && k.Purpose != "local" {
+			for _, local := range db.Keys {
+				if local.Fingerprint == k.Fingerprint {
+					restored = append(restored, local)
+					break
+				}
+			}
+		}
+		if s.action != unchanged {
+			field("Saved", k.Alias)
+		}
+		if s.report.Status != "" && s.action != restoreKey && s.report.Target == db.checkTarget(k) {
+			if reportErr := a.client.Report(a.ctx, mark.ID, version, k.Fingerprint, s.report.Status, s.report.CheckedAt); reportErr != nil {
+				if errors.Is(reportErr, box.ErrConflict) {
+					mark.Reported = s.report.CheckedAt.Format(time.RFC3339Nano)
+					fmt.Fprintln(os.Stderr, "  Newer check or changed target for", k.Alias, ". Review and verify again.")
+					a.server.Marks[k.Fingerprint] = mark
+					dirty = true
+				} else {
+					fmt.Fprintln(os.Stderr, "  Check not shared for", k.Alias, reportErr)
+				}
+				failure = errors.New("some operations need attention, saved keys are safe")
+				if s.action == unchanged {
+					continue
+				}
+			} else {
+				mark.Reported = s.report.CheckedAt.Format(time.RFC3339Nano)
+				field("Reported", k.Alias)
+			}
+		}
 		a.server.Marks[k.Fingerprint] = mark
 		complete++
-		field("Saved", k.Alias)
 	}
 	fmt.Printf("  %d completed.\n", complete)
 	return failure

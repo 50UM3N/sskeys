@@ -120,7 +120,7 @@ func (a *app) waitApproval(c *box.Client, s boxSettings, token []byte, key ed255
 	}
 }
 
-// linkAction passes only a non-secret HTTPS approval URL to a system
+// linkAction opens a trusted HTTPS URL or copies non-secret text using a system
 // handler. Avoid a shell, command interpolation and the operator's PATH.
 func linkAction(ctx context.Context, url string, copyLink bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)

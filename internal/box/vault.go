@@ -2,9 +2,9 @@ package box
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/ed25519"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	sshid "github.com/50UM3N/sskeys/internal/identity"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -94,33 +95,19 @@ func (w wrapped) unlock(token, userID string) ([]byte, error) {
 	return vault, nil
 }
 
-// identity verifies the exact Ed25519 public wire data used as the sync ID.
-func identity(line, fingerprint string) (ed25519.PublicKey, error) {
+// identity verifies the exact SSH public wire data used as the sync ID.
+func identity(line, fingerprint string) (crypto.PublicKey, error) {
 	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
-	if err != nil || pub.Type() != ssh.KeyAlgoED25519 || ssh.FingerprintSHA256(pub) != fingerprint ||
+	if err != nil || ssh.FingerprintSHA256(pub) != fingerprint ||
 		strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))) != line {
 		return nil, errSecret
 	}
-	cryptoKey, ok := pub.(ssh.CryptoPublicKey)
-	if !ok {
-		return nil, errSecret
-	}
-	key, ok := cryptoKey.CryptoPublicKey().(ed25519.PublicKey)
-	if !ok || len(key) != ed25519.PublicKeySize {
-		return nil, errSecret
-	}
-	return key, nil
+	return sshid.Public(pub)
 }
 
-// checkKey reconstructs the key from its seed before trusting its public half.
-func checkKey(key ed25519.PrivateKey, fingerprint string) bool {
-	if len(key) != ed25519.PrivateKeySize {
-		return false
-	}
-	derived := ed25519.NewKeyFromSeed(key[:ed25519.SeedSize])
-	defer clear(derived)
-	pub, err := ssh.NewPublicKey(derived.Public())
-	return err == nil && derived.Equal(key) && ssh.FingerprintSHA256(pub) == fingerprint
+func checkKey(key crypto.Signer, fingerprint string) bool {
+	pub, err := ssh.NewPublicKey(key.Public())
+	return err == nil && ssh.FingerprintSHA256(pub) == fingerprint
 }
 
 // validFile excludes extra data, other PEM types and text that JSON would
@@ -144,7 +131,7 @@ func (s Secret) signed(fingerprint string) []byte {
 
 // Seal signs the encrypted bytes with the identity unlocked by the caller.
 // A new random nonce is required even for a repeat backup of the same file.
-func (c *Client) Seal(fingerprint string, key ed25519.PrivateKey, data Material) (Secret, error) {
+func (c *Client) Seal(fingerprint string, key crypto.Signer, data Material) (Secret, error) {
 	if err := c.authorize("save"); err != nil {
 		return Secret{}, err
 	}
@@ -170,7 +157,11 @@ func (c *Client) Seal(fingerprint string, key ed25519.PrivateKey, data Material)
 		Nonce:      encode(nonce),
 		Ciphertext: encode(aead.Seal(nil, nonce, plain, []byte(secretPrefix+fingerprint))),
 	}
-	s.Signature = encode(ed25519.Sign(key, s.signed(fingerprint)))
+	sig, err := sshid.Sign(key, s.signed(fingerprint))
+	if err != nil {
+		return Secret{}, errSecret
+	}
+	s.Signature = encode(sig)
 	return s, nil
 }
 
@@ -190,8 +181,8 @@ func (c *Client) decrypt(fingerprint, publicKey string, s Secret) (Material, err
 	}
 	nonce, validNonce := decode(s.Nonce, aead.NonceSize(), aead.NonceSize())
 	ciphertext, validData := decode(s.Ciphertext, aead.Overhead()+1, maxSecret)
-	signature, validSig := decode(s.Signature, ed25519.SignatureSize, ed25519.SignatureSize)
-	if !validNonce || !validData || !validSig || !ed25519.Verify(key, s.signed(fingerprint), signature) {
+	signature, validSig := decode(s.Signature, 1, 1024)
+	if !validNonce || !validData || !validSig || !sshid.Verify(key, s.signed(fingerprint), signature) {
 		return Material{}, errSecret
 	}
 	plain, err := aead.Open(nil, nonce, ciphertext, []byte(secretPrefix+fingerprint))
@@ -208,37 +199,27 @@ func (c *Client) decrypt(fingerprint, publicKey string, s Secret) (Material, err
 
 // verified requires the recovered passphrase to unlock the selected key.
 // The caller clears the returned signing key after use.
-func (c *Client) verified(fingerprint, publicKey string, s Secret) (Material, ed25519.PrivateKey, error) {
+func (c *Client) verified(fingerprint, publicKey string, s Secret) (Material, crypto.Signer, error) {
 	m, err := c.decrypt(fingerprint, publicKey, s)
 	if err != nil {
 		return Material{}, nil, err
 	}
 	file := []byte(m.PrivateKey)
 	defer clear(file)
-	var parsed any
-	if m.Passphrase == "" {
-		parsed, err = ssh.ParseRawPrivateKey(file)
-	} else {
-		pass := []byte(m.Passphrase)
-		defer clear(pass)
-		parsed, err = ssh.ParseRawPrivateKeyWithPassphrase(file, pass)
-	}
-	k, ok := parsed.(*ed25519.PrivateKey)
-	if err != nil || !ok {
+	pass := []byte(m.Passphrase)
+	defer clear(pass)
+	key, err := sshid.Parse(file, pass, fingerprint)
+	if err != nil {
 		return Material{}, nil, errSecret
 	}
-	if !checkKey(*k, fingerprint) {
-		clear(*k)
-		return Material{}, nil, errSecret
-	}
-	return m, *k, nil
+	return m, key, nil
 }
 
 // Open returns the original material only after verifying that its private
 // key derives the fingerprint shown during the restore preview.
 func (c *Client) Open(fingerprint, publicKey string, s Secret) (Material, error) {
 	m, key, err := c.verified(fingerprint, publicKey, s)
-	clear(key)
+	sshid.Clear(key)
 	return m, err
 }
 
@@ -250,7 +231,7 @@ func (c *Client) Reencrypt(target *Client, k Key, encrypted Secret) (Secret, Mat
 	if err != nil {
 		return Secret{}, Material{}, err
 	}
-	defer clear(key)
+	defer sshid.Clear(key)
 	next, err := target.Seal(k.Fingerprint, key, m)
 	if err != nil {
 		return Secret{}, Material{}, err

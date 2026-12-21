@@ -17,16 +17,21 @@ import (
 
 // Host describes one local SSH alias. IdentityFile is an absolute filesystem path.
 type Host struct {
+	DefaultGitHub                                  bool
 	Alias, HostName, User, IdentityFile, ProxyJump string
 	Port                                           int
 }
 
 var (
+	githubUser    = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}$")
 	aliasPattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	userPattern   = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$`)
 	dnsLabel      = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 	hostDirective = regexp.MustCompile(`(?i)^[ \t]*host(?:[ \t]*=[ \t]*|[ \t]+)(.*)$`)
 )
+
+// GitHubUser validates the login including enterprise-managed suffixes.
+func GitHubUser(user string) bool { return githubUser.MatchString(user) }
 
 func validAlias(alias string) bool {
 	return aliasPattern.MatchString(alias) && !strings.HasSuffix(alias, ".")
@@ -162,12 +167,20 @@ func render(config string, hosts []Host) (string, error) {
 		if err := Validate(h); err != nil {
 			return "", err
 		}
+		names := h.Alias
+		if h.DefaultGitHub {
+			if _, ok := jumps["github.com"]; ok || h.HostName != "github.com" || h.User != "git" || h.Port != 22 || h.ProxyJump != "" {
+				return "", errors.New("invalid default GitHub alias")
+			}
+			jumps["github.com"] = ""
+			names += " github.com"
+		}
 		id := strings.ToLower(h.Alias)
 		if _, exists := jumps[id]; exists {
 			return "", fmt.Errorf("duplicate SSH alias %q", h.Alias)
 		}
 		jumps[id] = strings.ToLower(h.ProxyJump)
-		fmt.Fprintf(&block, "Host %s\n    HostName %s\n    User %s\n    Port %d\n", h.Alias, h.HostName, h.User, h.Port)
+		fmt.Fprintf(&block, "Host %s\n    HostName %s\n    User %s\n    Port %d\n", names, h.HostName, h.User, h.Port)
 		fmt.Fprintf(&block, "    IdentityFile \"%s\"\n    IdentitiesOnly yes\n    ControlPath none\n", filepath.ToSlash(h.IdentityFile))
 		if h.ProxyJump != "" {
 			fmt.Fprintf(&block, "    ProxyJump %s\n", h.ProxyJump)

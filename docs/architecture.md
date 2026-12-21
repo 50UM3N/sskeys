@@ -9,6 +9,14 @@ flowchart TD
     Status --> VPN[internal/vpn and WireGuard tools]
     Menu --> Manage[manage.go]
     Manage --> Keys
+    Menu --> Setup[destinations.go and import.go]
+    Setup --> Checks[checks.go and check_history.go]
+    Checks --> Verify[internal/verify]
+    Verify -->|One selected key| Target[SSH server or GitHub]
+    Checks -->|Approved preview| Sync
+    Setup --> Identity[internal/identity]
+    Backup --> Identity
+    Client --> Identity
     Manage -->|export| Public[Public JSON on stdout]
     Manage --> Recovery[recovery.go]
     Recovery --> Backup[internal/backup]
@@ -80,7 +88,7 @@ sequenceDiagram
     CLI->>CLI: Check signature and destination
     CLI->>User: Alias, target and fingerprint
     User->>CLI: Confirm and unlock
-    CLI->>CLI: Decrypt seed and match public key
+    CLI->>CLI: Decrypt material and match public key
     User->>CLI: New local SSH passphrase
     CLI->>Local: Reserve files and commit
 ```

@@ -50,6 +50,7 @@ var supported = map[string]string{
 // Client keeps credentials in memory. The CLI calls its methods serially
 // and closes it before switching accounts, servers or network connections.
 type Client struct {
+	Reporting                 bool
 	UserID, LoginName         string
 	Scope, TokenID            string
 	ExpiresAt, TokenExpiresAt time.Time
@@ -138,6 +139,7 @@ func discover(ctx context.Context, ip string, port int, roots *x509.CertPool) (*
 			return nil, ErrUpgrade
 		}
 	}
+	c.Reporting = catalog.Operations["report"] == reportRoute
 	return c, nil
 }
 
@@ -170,6 +172,14 @@ func (c *Client) Close() {
 // response bodies, remote error strings, tokens or credential-bearing fields.
 func (c *Client) request(ctx context.Context, name, id string, body, result any) error {
 	operation := supported[name]
+	if c.Reporting {
+		if name == "report" {
+			operation = reportRoute
+		}
+		if name == "list" {
+			operation += "?extended=1"
+		}
+	}
 	if name == "catalog" {
 		operation = "GET /api/sskeys/catalog"
 	} else if name != "challenge" && name != "exchange" && name != "logout" {
@@ -178,7 +188,7 @@ func (c *Client) request(ctx context.Context, name, id string, body, result any)
 		}
 	}
 	method, path, ok := strings.Cut(operation, " ")
-	if !ok || name == "read" && !uuid.MatchString(id) {
+	if !ok || (name == "read" || name == "report") && !uuid.MatchString(id) {
 		return errResponse
 	}
 	var input io.Reader
@@ -268,4 +278,14 @@ func (c *Client) responseError(name string, code int) error {
 	default:
 		return fmt.Errorf("Box %s failed (HTTP %d)", name, code)
 	}
+}
+
+const reportRoute = "POST /api/sskeys/keys/{id}/verification"
+
+// Report transmits a closed outcome code, never remote text or credentials.
+func (c *Client) Report(ctx context.Context, id string, version int, fingerprint, status string, checked time.Time) error {
+	if !c.Reporting {
+		return ErrUpgrade
+	}
+	return c.request(ctx, "report", id, map[string]any{"version": version, "fingerprint": fingerprint, "status": status, "checkedAt": checked.UTC().Truncate(time.Millisecond)}, nil)
 }

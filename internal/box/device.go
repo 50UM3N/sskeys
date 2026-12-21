@@ -252,7 +252,7 @@ func (c *Client) authorize(operation string) error {
 		return ErrUnauthorized
 	}
 	if c.Scope != "full" && (operation == "read" && c.Scope != "restore" ||
-		operation == "save" && c.Scope != "backup") {
+		(operation == "save" || operation == "report") && c.Scope != "backup") {
 		return ErrScope
 	}
 	return nil

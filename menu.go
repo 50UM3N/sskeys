@@ -16,12 +16,13 @@ type menuAction struct {
 }
 
 var actions = [][2]menuAction{
-	{{"1", "server", "New server key"}, {"7", "vpn", "WireGuard"}},
-	{{"2", "github", "New GitHub key"}, {"8", "install", "Install sskeys"}},
+	{{"1", "server", "Server / local key"}, {"7", "vpn", "WireGuard"}},
+	{{"2", "github", "GitHub keys"}, {"8", "install", "Install sskeys"}},
 	{{"3", "list", "List keys"}, {"9", "check-update", "Check for updates"}},
 	{{"4", "show", "Show public key"}, {"L", "link", "Link Git checkout"}},
-	{{"5", "edit", "Edit server"}, {"S", "sync", "Rebuild aliases"}},
+	{{"5", "edit", "Edit destination"}, {"S", "sync", "Rebuild aliases"}},
 	{{"6", "archive", "Archive alias"}, {"R", "restore", "Restore local file"}},
+	{{"V", "checks", "Verify access"}, {"D", "doctor", "SSH diagnostics"}},
 	{{"E", "export", "Export public JSON"}, {"?", "help", "Command guide"}},
 	{{"B", "backup", "Encrypt local backup"}, {"0", "quit", "Quit"}},
 }
@@ -53,6 +54,9 @@ func (a *app) menu(local bool) error {
 			return err
 		}
 	}
+	if !local && a.tty {
+		a.startChecks()
+	}
 	for {
 		if _, err := a.overview(local); err != nil {
 			fmt.Fprintln(os.Stderr, "  Inventory:", err)
@@ -79,7 +83,7 @@ func (a *app) menu(local bool) error {
 		case "q", "quit":
 			return nil
 		case "server", "github":
-			err = a.newKey(cmd)
+			err = a.createMenu(cmd)
 		case "box", "box backup", "box restore", "box sync":
 			_, action, _ := strings.Cut(cmd, " ")
 			err = a.boxAction(action)
@@ -99,7 +103,7 @@ func (a *app) menu(local bool) error {
 			}
 		case "status":
 			err = a.status(local)
-		case "vpn", "list", "sync", "install", "check-update", "help":
+		case "checks", "doctor", "vpn", "list", "sync", "install", "check-update", "help":
 			err = a.run([]string{cmd})
 			if cmd == "vpn" && !local {
 				a.refreshBox(true)
@@ -135,7 +139,7 @@ func (a *app) chooseKey(action menuAction) error {
 	}
 	var keys []record
 	for _, k := range db.Keys {
-		if k.Archived || cmd == "edit" && k.Purpose != "server" || cmd == "link" && k.Purpose != "github" {
+		if !k.canSelect(cmd) {
 			continue
 		}
 		keys = append(keys, k)
@@ -145,7 +149,7 @@ func (a *app) chooseKey(action menuAction) error {
 		fmt.Println("  No active keys for this action.")
 		return nil
 	}
-	a.printKeys(keys, true)
+	a.printKeys(db, keys, true)
 	fmt.Println()
 	alias, err := a.ask("Alias or #number (Enter to go back)", "")
 	if err != nil {
@@ -182,5 +186,41 @@ func (a *app) chooseKey(action menuAction) error {
 	if cmd == "export" {
 		fmt.Println("\n  Copy the JSON line below. It includes the public key and destination.")
 	}
+	if cmd == "copy" || cmd == "public" {
+		i := db.find(alias)
+		if i < 0 {
+			return errors.New("choose an active key from the list")
+		}
+		return a.copyValue(db.Keys[i], cmd == "public")
+	}
+	if cmd == "verify" {
+		return a.verifyCommand(alias, "")
+	}
+	if cmd == "default" {
+		return a.setDefault(alias)
+	}
+	if cmd == "repo" {
+		repo, err := a.ask("Repository URL or owner/repository", "")
+		if err != nil || repo == "" {
+			return err
+		}
+		return a.verifyCommand(alias, repo)
+	}
 	return a.withKey(cmd, args)
+}
+
+// canSelect mirrors the destination types accepted by each action.
+func (k record) canSelect(cmd string) bool {
+	if k.Archived {
+		return false
+	}
+	switch cmd {
+	case "link":
+		return k.Purpose == "github" || k.Purpose == "github-account"
+	case "copy", "verify":
+		return k.Purpose != "local"
+	case "default", "repo":
+		return k.Purpose == "github-account"
+	}
+	return true
 }

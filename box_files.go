@@ -1,44 +1,17 @@
 package main
 
 import (
-	"crypto/ed25519"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/50UM3N/sskeys/internal/box"
+	"github.com/50UM3N/sskeys/internal/identity"
 	"github.com/50UM3N/sskeys/internal/private"
 	"github.com/50UM3N/sskeys/internal/sshconfig"
 	"golang.org/x/crypto/ssh"
 )
-
-// unlockSSH verifies the private file against its inventory entry. A
-// passphrase is requested only if the local OpenSSH file actually needs one.
-func unlockSSH(raw, pass []byte, fingerprint string) (ed25519.PrivateKey, error) {
-	var parsed any
-	var err error
-	if len(pass) == 0 {
-		parsed, err = ssh.ParseRawPrivateKey(raw)
-	} else {
-		parsed, err = ssh.ParseRawPrivateKeyWithPassphrase(raw, pass)
-	}
-	var protected *ssh.PassphraseMissingError
-	if errors.As(err, &protected) {
-		return nil, protected
-	}
-	key, ok := parsed.(*ed25519.PrivateKey)
-	if err != nil || !ok {
-		return nil, errors.New("could not unlock this SSH key, check its passphrase")
-	}
-	pub, err := ssh.NewPublicKey((*key).Public())
-	if err != nil || ssh.FingerprintSHA256(pub) != fingerprint {
-		clear(*key)
-		return nil, errors.New("private file does not match this identity")
-	}
-	return *key, nil
-}
 
 func (a *app) encryptLocal(s syncStep, pass []byte) (box.Secret, error) {
 	k := s.local
@@ -50,7 +23,7 @@ func (a *app) encryptLocal(s syncStep, pass []byte) (box.Secret, error) {
 	if digest(raw) != s.fileHash {
 		return box.Secret{}, errors.New("private file changed after preview")
 	}
-	key, err := unlockSSH(raw, pass, k.Fingerprint)
+	key, err := identity.Parse(raw, pass, k.Fingerprint)
 	var protected *ssh.PassphraseMissingError
 	if errors.As(err, &protected) {
 		pass, err = a.secret("SSH passphrase for "+k.Alias+" (hidden)", false)
@@ -58,20 +31,20 @@ func (a *app) encryptLocal(s syncStep, pass []byte) (box.Secret, error) {
 			return box.Secret{}, err
 		}
 		defer clear(pass)
-		key, err = unlockSSH(raw, pass, k.Fingerprint)
+		key, err = identity.Parse(raw, pass, k.Fingerprint)
 	}
 	if err != nil {
 		return box.Secret{}, err
 	}
-	defer clear(key)
+	defer identity.Clear(key)
 	return a.client.Seal(k.Fingerprint, key, box.Material{PrivateKey: string(raw), Passphrase: string(pass), CreatedAt: k.Created})
 }
 
 // checkExisting prevents a restore from overwriting a different identity
 // placed at the old path, even if keys.json and the public file still match.
 func checkExisting(data []byte, fingerprint string) error {
-	key, err := unlockSSH(data, nil, fingerprint)
-	defer clear(key)
+	key, err := identity.Parse(data, nil, fingerprint)
+	defer identity.Clear(key)
 	var protected *ssh.PassphraseMissingError
 	if errors.As(err, &protected) && protected.PublicKey != nil && ssh.FingerprintSHA256(protected.PublicKey) == fingerprint {
 		return nil
@@ -193,17 +166,10 @@ func (a *app) pullKey(db *inventory, s syncStep) (syncMark, error) {
 	if err != nil {
 		return syncMark{}, errors.New("invalid public identity")
 	}
-	public, ok := pub.(ssh.CryptoPublicKey)
-	if !ok {
-		return syncMark{}, errors.New("expected an SSH public key")
-	}
-	identity, ok := public.CryptoPublicKey().(ed25519.PublicKey)
-	if !ok || len(identity) != ed25519.PublicKeySize {
-		return syncMark{}, errors.New("expected an Ed25519 identity")
-	}
-	k.File = "id_ed25519_" + hex.EncodeToString(identity[:8])
+	k.File = identity.FileName(pub)
 	if s.local.File != "" {
 		k.File = s.local.File
+		k.Default = s.local.Default && !k.Archived && k.Purpose == "github-account" && strings.EqualFold(k.User, s.local.User)
 	}
 	if s.jumpFingerprint != "" {
 		var jump string

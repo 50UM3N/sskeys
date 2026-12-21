@@ -1,9 +1,9 @@
 package main
 
 import (
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/50UM3N/sskeys/internal/identity"
 	"github.com/50UM3N/sskeys/internal/private"
 	"github.com/50UM3N/sskeys/internal/sshconfig"
 	"golang.org/x/crypto/ssh"
@@ -33,6 +34,7 @@ type record struct {
 	File        string    `json:"identityFile"`
 	Fingerprint string    `json:"fingerprint"`
 	Created     time.Time `json:"createdAt"`
+	Default     bool      `json:"defaultGitHub,omitempty"`
 	Archived    bool      `json:"archived,omitempty"`
 }
 
@@ -41,14 +43,27 @@ type inventory struct {
 	Keys   []record `json:"keys"`
 }
 
-var keyName = regexp.MustCompile("^id_ed25519_[0-9a-f]{16}$")
+var keyName = regexp.MustCompile("^id_(ed25519_[0-9a-f]{16}|ssh_[0-9a-f]{32})$")
 
 func (r record) host(dir string) sshconfig.Host {
-	return sshconfig.Host{Alias: r.Alias, HostName: r.Host, User: r.User, Port: r.Port,
+	if r.Purpose == "github-account" {
+		r.Host, r.User, r.Port = "github.com", "git", 22
+	}
+	return sshconfig.Host{Alias: r.Alias, DefaultGitHub: r.Default, HostName: r.Host, User: r.User, Port: r.Port,
 		ProxyJump: r.Jump, IdentityFile: filepath.Join(dir, r.File)}
 }
 
 func (r record) target() string {
+	if r.Purpose == "local" {
+		return "Local key, no destination"
+	}
+	if r.Purpose == "github-account" {
+		label := "GitHub @" + r.User
+		if r.Default {
+			label += " (default)"
+		}
+		return label
+	}
 	if r.Purpose == "github" {
 		access := "pull"
 		if r.Write {
@@ -79,12 +94,24 @@ func (db inventory) validate(dir string) error {
 		return errors.New("unsupported or incomplete keys.json")
 	}
 	files := make(map[string]bool)
+	seen := map[string]bool{}
+	hasDefault := false
 	aliases := make(map[string]bool)
 	for _, k := range db.Keys {
 		if !keyName.MatchString(k.File) || files[k.File] || k.Created.IsZero() || !validFingerprint.MatchString(k.Fingerprint) {
 			return errors.New("invalid key record in keys.json")
 		}
 		files[k.File] = true
+		if seen[k.Fingerprint] {
+			return errors.New("duplicate key fingerprint in keys.json")
+		}
+		seen[k.Fingerprint] = true
+		if k.Default {
+			if hasDefault || k.Archived || k.Purpose != "github-account" {
+				return errors.New("invalid default GitHub identity")
+			}
+			hasDefault = true
+		}
 		if err := k.validateTarget(dir); err != nil {
 			return err
 		}
@@ -101,6 +128,12 @@ func (db inventory) validate(dir string) error {
 
 // validateTarget applies the same destination rules to local and restored keys.
 func (k record) validateTarget(dir string) error {
+	if k.Purpose == "local" {
+		if k.Host != "" || k.Port != 0 || k.User != "" || k.Jump != "" || k.Repo != "" || k.Write {
+			return errors.New("unexpected destination on local key")
+		}
+		return sshconfig.CheckAlias(k.Alias)
+	}
 	if err := sshconfig.Validate(k.host(dir)); err != nil {
 		return err
 	}
@@ -109,6 +142,10 @@ func (k record) validateTarget(dir string) error {
 		name, err := parseRepo(k.Repo)
 		if err != nil || name != k.Repo || k.Host != "github.com" || k.Port != 22 || k.User != "git" || k.Jump != "" {
 			return errors.New("invalid GitHub key settings")
+		}
+	case "github-account":
+		if !sshconfig.GitHubUser(k.User) || k.Host != "" || k.Port != 0 || k.Jump != "" || k.Repo != "" || k.Write {
+			return errors.New("invalid GitHub account settings")
 		}
 	case "server":
 		if k.Repo != "" || k.Write {
@@ -124,7 +161,7 @@ func (k record) validateTarget(dir string) error {
 func (db inventory) hosts(dir string) []sshconfig.Host {
 	var hosts []sshconfig.Host
 	for _, k := range db.Keys {
-		if !k.Archived {
+		if !k.Archived && k.Purpose != "local" {
 			hosts = append(hosts, k.host(dir))
 		}
 	}
@@ -191,11 +228,11 @@ func (a *app) create(db inventory, k record, passphrase []byte) (record, error) 
 
 // saveKey reserves both files for creation or restore. If writing the
 // inventory or SSH config fails, remove only the files this call created.
-func (a *app) saveKey(db inventory, k record, key ed25519.PrivateKey, passphrase []byte) (record, error) {
+func (a *app) saveKey(db inventory, k record, key crypto.Signer, passphrase []byte) (record, error) {
 	if db.find(k.Alias) != -1 {
 		return k, errors.New("alias already in use")
 	}
-	pub := key.Public().(ed25519.PublicKey)
+	pub := key.Public()
 	public, err := ssh.NewPublicKey(pub)
 	if err != nil {
 		return k, err
@@ -206,7 +243,7 @@ func (a *app) saveKey(db inventory, k record, key ed25519.PrivateKey, passphrase
 		return k, errors.New("private key does not match the expected fingerprint")
 	}
 	k.Fingerprint = fingerprint
-	k.File = "id_ed25519_" + hex.EncodeToString(pub[:8])
+	k.File = identity.FileName(public)
 	for _, other := range db.Keys {
 		if other.Fingerprint == k.Fingerprint || other.File == k.File {
 			return k, errors.New("that identity is already in the local inventory")
@@ -248,8 +285,11 @@ func (a *app) publicLine(k record) (string, error) {
 		return "", err
 	}
 	key, _, opts, rest, err := ssh.ParseAuthorizedKey(data)
-	if err != nil || len(opts) > 0 || len(rest) > 0 || key.Type() != ssh.KeyAlgoED25519 || ssh.FingerprintSHA256(key) != k.Fingerprint {
+	if err != nil || len(opts) > 0 || len(rest) > 0 || ssh.FingerprintSHA256(key) != k.Fingerprint {
 		return "", errors.New("public key does not match its saved fingerprint")
+	}
+	if _, err := identity.Public(key); err != nil {
+		return "", err
 	}
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))) + " sskeys-" + k.Alias, nil
 }
