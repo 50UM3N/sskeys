@@ -89,7 +89,7 @@ func fields(line string) ([]string, bool) {
 
 func (p *parser) include(pattern string, depth int) error {
 	const skipped = "Skipped includes outside this SSH folder, conditional includes or unsupported patterns."
-	path := p.source.relative(pattern)
+	path := p.source.resolve(pattern, false)
 	dir, glob := filepath.Dir(path), filepath.Base(path)
 	if path == "" || strings.ContainsAny(dir, "*?[") || !strings.HasSuffix(strings.ToLower(glob), ".conf") && filepath.Base(dir) != "config.d" {
 		p.warn(skipped)
@@ -297,9 +297,9 @@ func (p *parser) resolve(alias string) (Target, []string, bool) {
 		if strings.EqualFold(path, "none") {
 			continue
 		}
-		path = p.source.relative(expand.Replace(path))
+		path = p.source.resolve(expand.Replace(path), true)
 		if path == "" {
-			p.warn("A key path outside this folder or using unsupported expansion requires manual selection.")
+			p.warn("An unsafe path or unsupported expansion requires manual selection.")
 		}
 		if !slices.Contains(names, path) {
 			names = append(names, path)

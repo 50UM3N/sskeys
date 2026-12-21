@@ -12,6 +12,7 @@
 - 2026-12 — 2.2 account and local keys, server import, device checks, diagnostics and verification sync.
 - 2026-12 — Bidirectional compatibility checks for the v2.2.1 CLI and Box SSH API, including discovery, active sessions and migration.
 - 2026-12 — 2.3 selective SSH setup import, linked destinations, per-key sync controls, selective restore and encrypted device token storage.
+- 2026-12 — 2.4 external SSH paths with per-file approval, route-aware VPN startup, Windows setup and optional updates.
 
 ## Current
 

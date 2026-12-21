@@ -1,11 +1,10 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +15,9 @@ import (
 )
 
 func (a *app) install() error {
+	if setup := installedWindows(); setup != nil {
+		return a.updateSettings(setup)
+	}
 	source, err := os.Executable()
 	if err != nil {
 		return err
@@ -87,8 +89,6 @@ func (a *app) install() error {
 	return nil
 }
 
-const repository = "50UM3N/sskeys"
-
 func newer(latest, current string) (bool, error) {
 	a, okLatest := release.Parse(latest)
 	b, okCurrent := release.CLI(current)
@@ -99,33 +99,34 @@ func newer(latest, current string) (bool, error) {
 }
 
 // An explicit check exchanges no inventory or machine identifiers with GitHub.
-func checkUpdate() error {
-	client := http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get("https://api.github.com/repos/" + repository + "/releases/latest")
+func (a *app) checkUpdate() error {
+	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+	defer cancel()
+	info, err := release.Latest(ctx)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return errors.New("no public release found for " + repository + " yet")
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GitHub returned HTTP %d", resp.StatusCode)
-	}
-	var release struct {
-		Tag string `json:"tag_name"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&release); err != nil {
-		return err
-	}
-	available, err := newer(release.Tag, version)
+	available, err := newer(info.Tag, version)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Installed %s  |  Latest %s\n", version, release.Tag)
+	fmt.Printf("Installed %s  |  Latest %s\n", version, info.Tag)
 	if available {
-		fmt.Println("Run the bootstrap script with install to update, or download from")
-		fmt.Printf("https://github.com/%s/releases/tag/%s\n", repository, release.Tag)
+		fmt.Println(info.Page())
+		if setup := installedWindows(); setup != nil && a.tty && !a.localOnly {
+			if setup.elevated {
+				fmt.Println("  Open sskeys without administrator privileges to install this update.")
+				return nil
+			}
+			if s, err := a.boxSettings(); err == nil && s.IP != "" && !a.health.acceptsCLI(info.Tag) {
+				fmt.Println("  Compatibility with the configured Box is unconfirmed. Online access may require a Box update.")
+			}
+			ok, err := a.confirm("Download this Windows update and install it when you exit?")
+			if err != nil || !ok {
+				return err
+			}
+			return a.stageUpdate(setup, info)
+		}
 	} else {
 		fmt.Println("No newer release available.")
 	}

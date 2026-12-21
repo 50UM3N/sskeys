@@ -62,7 +62,7 @@ func (a *app) overview(local bool) (inventory, error) {
 	if local {
 		field("WireGuard", "Skipped (--local)")
 	} else {
-		a.printVPN()
+		a.printNetwork(false)
 		a.printBox()
 	}
 	return db, err

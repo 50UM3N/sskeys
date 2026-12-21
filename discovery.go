@@ -84,8 +84,8 @@ func (a *app) discoveryMenu() error {
 			return err
 		}
 		defer source.Close()
-		fmt.Println("  Only literal hosts and basic SSH settings are imported. Check dynamic rules manually.")
-		fmt.Println("  Relative paths and ~/.ssh/ refer to the selected directory.")
+		fmt.Println("  Reading literal hosts. Check dynamic rules manually.")
+		fmt.Println("  Relative paths and ~/.ssh/ use this folder. Other ~/ paths use this account's home.")
 		result, err := source.Scan(config, which != "2")
 		if err != nil {
 			return err
@@ -99,8 +99,8 @@ func (a *app) discoveryMenu() error {
 	var ready []discovery.Candidate
 	groups := make(map[string]int)
 	for _, file := range selected {
-		if file.Missing {
-			file, err = a.resolveMissing(file, source, which == "5")
+		if file.Missing || filepath.IsAbs(file.Name) {
+			file, err = a.resolveKey(file, source, which == "5")
 			if err != nil {
 				return err
 			}
@@ -135,14 +135,11 @@ func (a *app) importPath(prompt string) (string, error) {
 	if strings.HasPrefix(filepath.ToSlash(path), "~/") {
 		path = filepath.Join(a.home, path[2:])
 	}
-	if strings.HasPrefix(filepath.ToSlash(path), "//") {
-		return "", errors.New("choose a local file or directory")
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", errors.New("invalid local path")
-	}
-	return absolute, nil
+	return discovery.LocalPath(path)
+}
+
+func displayPath(name string) string {
+	return strconv.QuoteToASCII(filepath.ToSlash(name))
 }
 
 func targetName(t discovery.Target) string {
@@ -186,26 +183,54 @@ func (a *app) pickFiles(result discovery.Result) ([]discovery.Candidate, error) 
 		return nil, errors.New("no matching hosts or candidate files, choose a private key file to import")
 	}
 	rows := make([]string, len(result.Files))
+	details := make([][]string, len(rows))
+	var hosts, external, unresolved int
 	for i, f := range result.Files {
-		name := strconv.QuoteToASCII(f.Name)
-		if f.Name == "" {
-			name = "Choose a key"
+		hosts += len(f.Targets)
+		name := displayPath(f.Name)
+		switch {
+		case filepath.IsAbs(f.Name):
+			external++
+			details[i] = append(details[i], "Path   "+name)
+			name = "[external] " + displayPath(filepath.Base(f.Name))
+		case f.Missing:
+			unresolved++
+			details[i] = append(details[i], "Reason   "+f.Reason)
+			if f.Name == "" {
+				name = "[choose a key]"
+			} else {
+				name = "[unresolved] " + name
+			}
 		}
-		if f.Missing {
-			name += "   [missing or unresolved]"
+		for _, choice := range f.Choices {
+			if choice != "" {
+				details[i] = append(details[i], "IdentityFile   "+displayPath(choice))
+			}
+		}
+		var aliases []string
+		for _, target := range f.Targets {
+			details[i] = append(details[i], targetName(target))
+			if len(aliases) < 3 {
+				aliases = append(aliases, target.Alias)
+			}
 		}
 		switch len(f.Targets) {
 		case 0:
 			name += "   (unassigned)"
 		case 1:
-			name += "   " + targetName(f.Targets[0])
+			name += "   " + aliases[0]
 		default:
-			name += fmt.Sprintf("   %d destinations", len(f.Targets))
+			name += fmt.Sprintf("   %d hosts   %s", len(f.Targets), strings.Join(aliases, ", "))
+			if n := len(f.Targets) - len(aliases); n > 0 {
+				name += fmt.Sprintf(" +%d", n)
+			}
 		}
 		rows[i] = name
 	}
-	fmt.Println("  Candidate names only. Only selected key files will be opened and validated.")
-	chosen, err := a.selectRows("Choose keys and unresolved hosts", rows)
+	fmt.Printf("  Hosts %d   Local files %d   External %d   Unresolved %d   Skipped %d\n",
+		hosts, len(rows)-external-unresolved, external, unresolved, result.Skipped)
+	fmt.Println("  No keys opened. External files require approval for each path.")
+	chosen, err := a.selectDetailedRows("Choose key groups", rows, details)
 	if err != nil {
 		return nil, err
 	}
@@ -216,6 +241,9 @@ func (a *app) pickFiles(result discovery.Result) ([]discovery.Candidate, error) 
 		}
 		f := result.Files[i]
 		field("Selected", rows[i])
+		if len(f.Targets) == 1 && !f.Missing && !filepath.IsAbs(f.Name) {
+			field("Destination", targetName(f.Targets[0]))
+		}
 		if len(f.Targets) > 1 {
 			f.Targets, err = a.pickTargets(f.Targets)
 			if err != nil {
@@ -248,53 +276,83 @@ func (a *app) pickFiles(result discovery.Result) ([]discovery.Candidate, error) 
 	return picked, nil
 }
 
-// resolveMissing never assumes a fallback for an unresolved IdentityFile.
-// An explicitly supplied path is the only way to read outside the scan root.
-func (a *app) resolveMissing(f discovery.Candidate, source *discovery.Source, pending bool) (discovery.Candidate, error) {
+// resolveKey requires separate consent before even checking the existence
+// of an external path supplied by the config. Choosing all rows is not consent.
+func (a *app) resolveKey(f discovery.Candidate, source *discovery.Source, pending bool) (discovery.Candidate, error) {
 	heading("Attach a key")
+	if f.Reason != "" {
+		field("Reason", f.Reason)
+	}
 	for _, t := range f.Targets {
 		field("Destination", targetName(t))
 	}
-	f.Name = ""
 	var candidates []string
-	if source != nil {
-		if len(f.Choices) > 0 {
-			fmt.Println("  Several identities listed. Choose one available key.")
-			candidates = source.Available(f.Choices)
-		} else {
+	if source != nil && f.Missing {
+		candidates = source.Available(f.Choices)
+		// Defaults apply exclusively to hosts without an IdentityFile.
+		if len(f.Targets) > 0 && f.Targets[0].Default {
 			candidates = source.DefaultKeys()
 		}
-		for i, path := range candidates {
-			fmt.Printf("  [%d] %s\n", i+1, strconv.QuoteToASCII(path))
-		}
+		f.Name = ""
 	}
-	if !pending {
-		fmt.Println("  [S] Save destination details locally for later")
-	}
-	choice, err := a.ask("[F] Locate a private key   [Enter] Skip", "")
-	if err != nil {
-		return f, err
-	}
-	switch strings.ToLower(choice) {
-	case "":
-		return f, nil
-	case "f":
-		f.Name, err = a.importPath("Private key file")
-	case "s":
-		if pending {
-			return f, errors.New("these destinations are already saved")
+	for {
+		if filepath.IsAbs(f.Name) {
+			field("External", displayPath(f.Name))
+			fmt.Println("  [Y] Allow sskeys to check and read this private key")
+		} else {
+			for i, path := range candidates {
+				label := ""
+				if filepath.IsAbs(path) {
+					label = "[external] "
+				}
+				fmt.Printf("  [%d] %s%s\n", i+1, label, displayPath(path))
+			}
 		}
-		if err = a.changePending(f.Targets, true); err == nil {
-			fmt.Println("  Saved locally. Use I then 5 to attach a private key later.")
+		if !pending {
+			fmt.Println("  [S] Save destination details locally for later")
 		}
-	default:
-		i, e := strconv.Atoi(choice)
-		if e != nil || i < 1 || i > len(candidates) {
-			return f, errors.New("choose a listed key or action")
+		choice, err := a.ask("[F] Locate a private key   [Enter] Skip", "")
+		if err != nil {
+			return f, err
 		}
-		f.Name = candidates[i-1]
+		switch strings.ToLower(choice) {
+		case "", "n", "no":
+			return discovery.Candidate{}, nil
+		case "f":
+			f.Name, err = a.importPath("Private key file to read")
+			if err != nil {
+				return f, err
+			}
+		case "s":
+			if pending {
+				return f, errors.New("these destinations are already saved")
+			}
+			if err = a.changePending(f.Targets, true); err == nil {
+				fmt.Println("  Saved locally. Use I then 5 to attach a private key later.")
+			}
+			return discovery.Candidate{}, err
+		case "y", "yes":
+			if !filepath.IsAbs(f.Name) {
+				return f, errors.New("choose a listed key or action")
+			}
+		default:
+			i, e := strconv.Atoi(choice)
+			if e != nil || i < 1 || i > len(candidates) || filepath.IsAbs(f.Name) {
+				return f, errors.New("choose a listed key or action")
+			}
+			f.Name = candidates[i-1]
+			if filepath.IsAbs(f.Name) {
+				continue
+			}
+			return f, nil
+		}
+		if err := discovery.CheckExternal(f.Name); err != nil {
+			field("Unavailable", err.Error())
+		} else {
+			return f, nil
+		}
+		f.Name = ""
 	}
-	return f, err
 }
 
 // importFiles handles each selected file independently, releasing signers
@@ -325,7 +383,7 @@ func (a *app) importFiles(source *discovery.Source, files []discovery.Candidate)
 		if err := a.ctx.Err(); err != nil {
 			return err
 		}
-		field("Key file", strconv.QuoteToASCII(file.Name))
+		field("Key file", displayPath(file.Name))
 		k, targets, err := a.importFile(source, file, policy)
 		if err != nil {
 			if !a.tty || errors.Is(err, errCancelled) || a.ctx.Err() != nil {

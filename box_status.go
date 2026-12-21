@@ -5,18 +5,23 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/50UM3N/sskeys/internal/box"
-	"github.com/50UM3N/sskeys/internal/vpn"
+	"github.com/50UM3N/sskeys/internal/release"
 )
 
 // A nonempty API version means the last HTTPS catalog check succeeded.
 // A compatible server can still refuse this installation's session.
 type boxHealth struct {
-	apiVersion string
-	problem    error
+	apiVersion     string
+	minCLI, maxCLI release.Version
+	problem        error
+}
+
+func (h boxHealth) acceptsCLI(tag string) bool {
+	v, ok := release.Parse(tag)
+	return ok && h.apiVersion != "" && v.Compare(h.minCLI) >= 0 && v.Compare(h.maxCLI) < 0
 }
 
 // observeBox records discovery and session checks for the selected server.
@@ -33,6 +38,7 @@ func (a *app) observeBox(client *box.Client, err error) {
 	}
 	if client != nil && (err == nil || errors.Is(err, box.ErrUnauthorized)) {
 		a.health.apiVersion = client.APIVersion
+		a.health.minCLI, a.health.maxCLI = client.MinCLI, client.MaxCLIExclusive
 	}
 }
 
@@ -52,31 +58,36 @@ func printCatalog(apiVersion string) {
 	field("Catalog", paint(good, "Compatible")+"   sskeys "+version+"   Box API "+apiVersion)
 }
 
-// startup offers the saved profile once on a real terminal. Never take
-// ownership of an existing tunnel or stop local work after a failed check.
+// Only a transport failure can justify an automatic connection prompt.
+// TLS, compatibility, authorization and application errors need their own
+// remedies. A working route may be a LAN, WireGuard or another VPN.
+func (h boxHealth) needsNetwork() bool {
+	return h.apiVersion == "" && (errors.Is(h.problem, box.ErrUnreachable) || errors.Is(h.problem, context.DeadlineExceeded))
+}
+
+// startup tries the existing network before inspecting a saved tunnel.
 func (a *app) startup() error {
-	s, _ := a.boxSettings()
-	if s.Offline {
+	s, err := a.boxSettings()
+	if err != nil || s.Offline || a.localOnly {
 		return nil
 	}
-	if a.tty {
-		path := filepath.Join(a.dir, "sskeys.conf")
-		if state, err := a.tunnelState(path, true); err == nil && !state.Up && !state.Installed {
-			if vpn.ExternalUp() && s.IP != "" {
-				a.refreshBox(true)
-				if a.health.apiVersion != "" || errors.Is(a.health.problem, box.ErrCertificate) || errors.Is(a.health.problem, box.ErrUpgrade) {
-					return nil
-				}
-			}
-			if err = a.vpnAction("up"); err != nil && !errors.Is(err, errCancelled) {
-				if a.ctx.Err() != nil {
-					return a.ctx.Err()
-				}
-				fmt.Fprintln(os.Stderr, "  VPN:", err)
-			}
-		}
-	}
 	a.refreshBox(a.tty)
+	if !a.tty || s.IP != "" && !a.health.needsNetwork() {
+		return nil
+	}
+	state, err := a.tunnelState(a.vpnProfile(), true)
+	if err != nil || state.Up || state.Installed {
+		return nil
+	}
+	if err = a.vpnAction("up"); err != nil && !errors.Is(err, errCancelled) {
+		if a.ctx.Err() != nil {
+			return a.ctx.Err()
+		}
+		fmt.Fprintln(os.Stderr, "  VPN:", err)
+	}
+	if a.session != nil {
+		a.refreshBox(true)
+	}
 	return nil
 }
 
@@ -163,8 +174,10 @@ func (a *app) printBox() {
 		return
 	case a.health.apiVersion == "":
 		state := "Not checked"
-		if a.health.problem != nil {
+		if a.health.needsNetwork() {
 			state = "Unreachable"
+		} else if a.health.problem != nil {
+			state = "Check server response"
 		}
 		field("Box", paint(caution, state)+"   "+s.endpoint()+"   O → 4")
 	default:
@@ -202,7 +215,7 @@ func (a *app) printBox() {
 // unavailable VPN is not fatal for an authorized LAN connection.
 func (a *app) diagnostics() error {
 	heading("Connection check")
-	a.printVPN()
+	a.printNetwork(true)
 	s, err := a.boxSettings()
 	if err != nil {
 		return err
@@ -226,25 +239,4 @@ func (a *app) diagnostics() error {
 		field("Vault", paint(good, "Unlocked")+"   "+a.client.Scope)
 	}
 	return nil
-}
-
-func (a *app) printVPN() {
-	path := filepath.Join(a.dir, "sskeys.conf")
-	state, err := a.tunnelState(path, true)
-	switch {
-	case !state.Up && !state.Installed && (err == nil || os.IsNotExist(err)) && vpn.ExternalUp():
-		detail := "No saved profile"
-		if err == nil {
-			detail = "sskeys profile: Disconnected"
-		}
-		field("WireGuard", paint(good, "External tunnel up")+"   "+detail)
-	case os.IsNotExist(err):
-		field("WireGuard", "No saved profile   7  Set up")
-	case err != nil:
-		field("WireGuard", paint(caution, "Unavailable")+"   7  Check profile")
-	case a.session != nil:
-		field("WireGuard", tunnelSummary(state)+"   Closes on exit")
-	default:
-		field("WireGuard", tunnelSummary(state))
-	}
 }

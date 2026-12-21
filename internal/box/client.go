@@ -26,6 +26,7 @@ import (
 )
 
 var (
+	ErrUnreachable  = errors.New("cannot reach Box over HTTPS, check the network, VPN and server address")
 	ErrCertificate  = errors.New("Box certificate verification failed, check the IP address, clock and trusted Box CA")
 	ErrUnauthorized = errors.New("Box token or session rejected, expired or revoked, reconnect from the Box menu")
 	ErrScope        = errors.New("the Box app token does not permit this operation")
@@ -52,6 +53,7 @@ var supported = map[string]string{
 // and closes it before switching accounts, servers or network connections.
 type Client struct {
 	APIVersion                string
+	MinCLI, MaxCLIExclusive   release.Version
 	version                   string
 	UserID, LoginName         string
 	Scope, TokenID            string
@@ -227,7 +229,7 @@ func (c *Client) request(ctx context.Context, name, id string, body, result any)
 		case errors.As(err, &cert):
 			return ErrCertificate
 		default:
-			return errors.New("cannot reach Box over HTTPS, check the network, VPN and server address")
+			return ErrUnreachable
 		}
 	}
 	defer resp.Body.Close()

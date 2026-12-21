@@ -79,6 +79,7 @@ func (c *Client) acceptCatalog(data []byte, headers http.Header) error {
 		}
 	}
 	c.APIVersion = info.API
+	c.MinCLI, c.MaxCLIExclusive = minCLI, maxCLI
 	return nil
 }
 

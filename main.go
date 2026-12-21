@@ -20,7 +20,7 @@ import (
 	"golang.org/x/term"
 )
 
-var version = "v2.3.0-dev"
+var version = "v2.4.0-dev"
 
 //go:embed THIRD_PARTY_LICENSE.txt
 var goLicense string
@@ -81,29 +81,31 @@ WireGuard
   vpn              Check tools and open the connection panel
   vpn setup        Import or replace a client profile
   vpn up           Offer tool setup and connect until you exit
-  vpn status       Inspect the saved tunnel
+  vpn status       Check active VPNs, routes, conflicts and tunnel ownership
   vpn down         Disconnect and keep the profile
 
 Tools
-  install          Install this executable under ~/.local/bin
+  install          Install a portable copy under ~/.local/bin
   version          Show the current version
-  check-update     Compare with the latest public GitHub release
+  check-update     Check GitHub and manage installed Windows updates
   licenses         Show the dependencies' licenses`
 
 type app struct {
-	home, dir     string
-	in            *bufio.Reader
-	tty           bool
-	session       *vpn.Session
-	ctx           context.Context
-	localOnly     bool
-	client        *box.Client
-	server        boxSettings
-	input         *terminalInput
-	health        boxHealth
-	access        []byte
-	signedOut     bool
-	selectBoxKeys bool
+	home, dir      string
+	in             *bufio.Reader
+	tty            bool
+	session        *vpn.Session
+	ctx            context.Context
+	localOnly      bool
+	client         *box.Client
+	server         boxSettings
+	input          *terminalInput
+	health         boxHealth
+	access         []byte
+	signedOut      bool
+	selectBoxKeys  bool
+	update         *pendingUpdate
+	managedInstall bool
 }
 
 // main keeps diagnostics off stdout so an export can be redirected safely.
@@ -134,6 +136,14 @@ func (a *app) execute(args []string) (err error) {
 		a.signOut()
 		if a.session != nil {
 			err = errors.Join(err, a.disconnect())
+		}
+		if a.update != nil {
+			if err == nil && a.ctx.Err() == nil {
+				err = a.update.install()
+			}
+			if err != nil || a.ctx.Err() != nil {
+				a.update.discard()
+			}
 		}
 	}()
 	err = a.run(args)
@@ -176,7 +186,7 @@ func (a *app) run(args []string) error {
 		case "install":
 			return a.install()
 		case "check-update":
-			return checkUpdate()
+			return a.checkUpdate()
 		case "status":
 			return a.status(local)
 		case "list":

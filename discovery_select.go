@@ -14,6 +14,12 @@ import (
 // selectRows starts with every row unchecked, including an identity that
 // previously synced. An empty answer or interrupted selection never means all.
 func (a *app) selectRows(title string, rows []string) ([]bool, error) {
+	return a.selectDetailedRows(title, rows, nil)
+}
+
+// In line mode, show details inline. In a terminal keep the list compact
+// and allow inspection of a highlighted group without selecting anything.
+func (a *app) selectDetailedRows(title string, rows []string, details [][]string) ([]bool, error) {
 	heading(title)
 	if len(rows) == 0 {
 		return nil, errCancelled
@@ -41,6 +47,11 @@ func (a *app) selectRows(title string, rows []string) ([]bool, error) {
 	if state == nil {
 		for i, row := range rows {
 			fmt.Printf("  %3d  %s\n", i+1, row)
+			if details != nil {
+				for _, line := range details[i] {
+					fmt.Printf("       %s\n", line)
+				}
+			}
 		}
 		value, err := a.ask("Select numbers separated by commas, A for all, Enter to cancel", "")
 		if err != nil {
@@ -66,6 +77,10 @@ func (a *app) selectRows(title string, rows []string) ([]bool, error) {
 	defer fmt.Print("\r\n")
 	count := min(len(rows), h-5)
 	cursor, top := 0, 0
+	hint := "  Space toggle   A all   N none   Enter review   Q back"
+	if details != nil {
+		hint = "  Space toggle   D details   A all   N none   Enter   Q"
+	}
 	for {
 		top = max(cursor-count+1, min(top, cursor))
 		var out strings.Builder
@@ -87,7 +102,7 @@ func (a *app) selectRows(title string, rows []string) ([]bool, error) {
 			}
 			out.WriteString("  " + row + "\r\n")
 		}
-		fmt.Printf("%s  Space toggle   A all   N none   Enter review   Q back", out.String())
+		fmt.Print(out.String(), hint)
 		b, err := a.in.ReadByte()
 		if err != nil {
 			return nil, err
@@ -101,6 +116,28 @@ func (a *app) selectRows(title string, rows []string) ([]bool, error) {
 			setAll(true)
 		case 'n', 'N':
 			setAll(false)
+		case 'd', 'D':
+			if details != nil {
+				fmt.Printf("\r\x1b[%dA\x1b[J  %s\r\n", count, rows[cursor])
+				for _, line := range details[cursor] {
+					fmt.Printf("    %s\r\n", line)
+				}
+				fmt.Print("  Press Enter to return to the list")
+				for {
+					b, err := a.in.ReadByte()
+					if err != nil {
+						return nil, err
+					}
+					if b == 3 || b == 4 {
+						return nil, errCancelled
+					}
+					if b == '\r' || b == '\n' || b == 'q' || b == 'Q' {
+						break
+					}
+				}
+				fmt.Print("\r\n")
+				continue
+			}
 		case ' ':
 			chosen[cursor] = !chosen[cursor]
 		case 'j':

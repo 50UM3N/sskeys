@@ -18,3 +18,7 @@
 - Exercise `verify` against disposable host keys, changed fingerprints, unauthenticated servers, incorrect identities, jump chains and a read-only repository stand-in. Check that startup never asks for passwords and respects offline preferences. Use a temporary profile to confirm that an unsuccessful import creates no saved identity. Round-trip every supported algorithm through recovery and Box, and verify that unchanged sync can send a check without rewriting key material.
 
 - Exercise discovery with synthetic config folders, shared keys, missing identities, unsafe paths, inactive commands and conflicting aliases. Compare originals byte for byte. Check local-only exclusions, per-alias reports and partial restore across two temporary vaults.
+
+- Exercise external key groups, empty paths, unresolved hosts, file-specific approval and local-only selection against a synthetic home. Confirm no inspection of external keys before consent.
+- Simulate VPN and LAN routes, existing tunnels, incomplete inspection, certificate errors and overlapping addresses on supported platforms. Check both the preflight and exit ownership.
+- Build and verify both Windows setup assets alongside all six portable binaries. Check user PATH ownership, version monotonicity, manual and automatic checks, skipped updates, rejected digests, cancellation and installer launch with disposable fixtures.

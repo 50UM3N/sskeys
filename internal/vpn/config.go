@@ -15,9 +15,9 @@ import (
 
 // Config.Text contains the private key. Only the routing fields are for display.
 type Config struct {
-	Text, Endpoint, AllowedIPs, DNS string
-	FullTunnel                      bool
-	localKey, peerKey               string
+	Text, Endpoint, Address, AllowedIPs, DNS string
+	FullTunnel                               bool
+	localKey, peerKey                        string
 }
 
 const maxSize = 64 << 10
@@ -161,6 +161,8 @@ func (cfg *Config) validate(key, value string) (string, error) {
 		if key == "AllowedIPs" {
 			cfg.AllowedIPs = value
 			cfg.FullTunnel = coversDefault(routes)
+		} else if key == "Address" {
+			cfg.Address = value
 		} else if key == "DNS" {
 			cfg.DNS = value
 		}

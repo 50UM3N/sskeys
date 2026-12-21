@@ -20,6 +20,9 @@ func (a *app) homeGroups(local bool) []commandGroup {
 	groups := []commandGroup{{title: "SSH keys"}, {title: "Tools"}}
 	for _, row := range actions {
 		for col, action := range row {
+			if a.managedInstall && action.command == "install" {
+				action.title = "Update settings"
+			}
 			groups[col].items = append(groups[col].items, action)
 		}
 	}

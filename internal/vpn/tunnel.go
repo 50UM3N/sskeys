@@ -72,6 +72,13 @@ func Start(path string, preview Config) (*Session, error) {
 	if state.Up || state.Installed {
 		return nil, errors.New("an sskeys tunnel or service already exists, leaving it unchanged")
 	}
+	report, err := InspectRoutes(cfg, "")
+	if err != nil {
+		return nil, err
+	}
+	if err := report.Check(); err != nil {
+		return nil, err
+	}
 	return startSession(path, cfg)
 }
 

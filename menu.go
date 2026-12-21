@@ -50,15 +50,20 @@ func actionFor(choice string) menuAction {
 // menu always opens on the inventory. A failed profile check leaves the key
 // actions usable. A local session only checks WireGuard on explicit request.
 func (a *app) menu(local bool) error {
+	setup := installedWindows()
+	a.managedInstall = setup != nil
 	if !local {
 		if err := a.startup(); err != nil {
 			return err
 		}
+		local = a.localOnly
 	}
 	if !local && a.tty {
+		a.automaticUpdate(setup)
 		a.startChecks()
 	}
 	for {
+		local = local || a.localOnly
 		if _, err := a.overview(local); err != nil {
 			fmt.Fprintln(os.Stderr, "  Inventory:", err)
 		}
@@ -106,7 +111,7 @@ func (a *app) menu(local bool) error {
 			err = a.status(local)
 		case "checks", "doctor", "vpn", "list", "sync", "install", "check-update", "help", "discover", "preferences":
 			err = a.run([]string{cmd})
-			if cmd == "vpn" && !local {
+			if cmd == "vpn" && !local && !a.localOnly {
 				a.refreshBox(true)
 			}
 		default:

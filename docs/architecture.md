@@ -53,7 +53,7 @@ flowchart TD
 
 The Go module builds a single executable. The program resolves its home directory with `os.UserHomeDir`. The shell and PowerShell launchers use `SSKEYS_VERSION` to select a release. No daemon, listener, database or background updater is required.
 
-`internal/release` compares numeric version components. Discovery and session refresh use only the chosen Box. `internal/box/compatibility.go` validates the advertised API, the server's accepted CLI range and every required route. Migration checks both origins separately. Only an explicit update check contacts the release service.
+`internal/release` compares numeric version components. Discovery and session refresh use only the chosen Box. `internal/box/compatibility.go` validates the advertised API, the server's accepted CLI range and every required route. Migration checks both origins separately. GitHub requests come from explicit checks or the opted-in Windows installer update flow.
 
 For `sskeys server`, the program collects and validates login settings, locks the local state, re-reads it and generates a new Ed25519 pair with the Go standard library. The [SSH package](https://pkg.go.dev/golang.org/x/crypto/ssh) produces OpenSSH files. The program saves the metadata and renders the active aliases. See [file semantics](design.md).
 
@@ -63,14 +63,19 @@ The menu and `sskeys status` share `overview`. It reads the inventory and checks
 
 ```mermaid
 flowchart TD
-    A[Review saved profile] --> B{Connect confirmed?}
-    B -->|No| L[Local actions]
+    Start[Menu opens] --> Probe{Box reachable on current route?}
+    Probe -->|Yes| L[Keep current connection]
+    Probe -->|Network error or no Box configured| A[Review saved profile]
+    A --> Routes{Overlapping routes or duplicate?}
+    Routes -->|Yes or inspection unavailable| L
+    Routes -->|No| B{Connect confirmed?}
+    B -->|No| L
     B -->|Yes| C{Tools ready?}
     C -->|No| D{Approve installer?}
     D -->|No| L
     D -->|Yes| E[Install and recheck]
     E -->|Unavailable| L
-    C -->|Yes| F[Recheck profile and existing tunnel]
+    C -->|Yes| F[Recheck profile, route table and existing tunnel]
     E -->|Ready| F
     F -->|Already in use| L
     F -->|Started| G[Wait for handshake]
@@ -104,3 +109,9 @@ sequenceDiagram
 ## Existing SSH setups
 
 `internal/discovery` parses a bounded directory without invoking OpenSSH. The picker separates candidate paths, aliases and private key validation. `discovery_import.go` rechecks the inventory under lock and reuses a matching fingerprint. Unresolved host details stay in a separate local list. `identity_targets.go` projects each alias for verification, commands and public export. `preferences.go` controls local behavior. `box_choices.go` narrows transfers and tracks check acknowledgements per alias. Only a change to managed SSH settings triggers an OpenSSH rewrite during an inventory commit.
+
+## Route inspection and installation
+
+`network.go` separates the Box HTTPS probe, OS route selection and ownership of `vpn.Session`. IP Helper, Linux netlink and Darwin routing messages supply route prefixes. The route to Box is best effort. `vpn.Start` checks conflicts again after tools are installed. A session created elsewhere cannot become owned by discovery.
+
+The installer registers its fixed per-user directory, version and update preference under `HKCU\Software\sskeys\Installer`. The CLI validates those values against its own executable. Automatic checks run on interactive menu entry. `internal/release` reads the fixed repository’s latest release and verifies the architecture, byte count and SHA-256. The CLI rechecks the staged file and starts setup only after ordinary shutdown. The installer waits for that process to exit and preserves the current PATH and preferences during an update.

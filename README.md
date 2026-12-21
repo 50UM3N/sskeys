@@ -22,11 +22,23 @@ sskeys restore key.sskeys.json         Recover a key on a new machine
 
 The CLI runs as one binary on Windows, macOS and Linux, on x86-64 and ARM64. Generating keys requires no additional tools. Use OpenSSH to log in and Git with SSH for checkouts. Only the VPN actions require WireGuard.
 
+## Install on Windows
+
+1. Open [GitHub Releases](https://github.com/50UM3N/sskeys/releases). From v2.4.0, choose **sskeys-windows-amd64-setup.exe** for Intel or AMD, or **sskeys-windows-arm64-setup.exe** for Windows on Arm. Use the installer only from a source you trust. Compare its SHA-256 with the corresponding entry in `checksums.txt`.
+2. Run the installer as your regular Windows user. It adds a Start menu shortcut and adds `%LOCALAPPDATA%\Programs\sskeys` to your user PATH. No PowerShell script or policy change is required.
+3. Open a new terminal and run `sskeys version`, then `sskeys`. If you previously installed a portable copy, `where.exe sskeys` shows which copy Windows finds first.
+
+The setup files are unsigned. The Arm installer runs a 32-bit x86 setup program and installs the native ARM64 CLI.
+
+**Updates** are optional. Enable the checkbox during setup or use **8 → Update settings** in the installed CLI. The interactive menu checks GitHub at most once a day and verifies the download before applying it after normal exit. With a configured Box, automatic installation waits for a compatible catalog. Elevated, offline and `--local` sessions skip automatic checks. Press **9** for a manual check. No scheduled task or update service is installed.
+
+To uninstall, open **Settings → Apps → Installed apps → sskeys → Uninstall**. The installer removes the PATH entry it added. Your SSH files, local sskeys data, saved Box credentials and WireGuard profile stay on the computer. Before giving up a device, sign out with **O → 5** and revoke its token in Box Security.
+
 ## Using the menu
 
 Use the arrow keys and Enter on a supported terminal, or type a shortcut or command name and press Enter. Narrow screens and plain terminals use the line prompt. For example, `4` or `show` opens the active key list. Select a key by alias or by row, such as `#2`. Enter with no selection takes you back. At an ordinary terminal prompt, `:back` cancels the form. For a hidden passphrase or VPN paste, use Ctrl+C.
 
-Press Enter at the main menu to refresh, `?` for commands, or `0` to quit. With a saved profile the menu offers to connect once. A remembered app token can resume an approved session on startup. Use `sskeys --local` to skip the automatic VPN and Box checks. The menu adapts to narrow terminals. Set `NO_COLOR=1` to disable colors.
+Press Enter at the main menu to refresh, `?` for commands, or `0` to quit. The menu checks a configured Box over the current connection before offering a saved VPN profile. A remembered app token can resume an approved session on startup. Use `sskeys --local` to skip the automatic VPN and Box checks. The menu adapts to narrow terminals. Set `NO_COLOR=1` to disable colors.
 
 Run `sskeys status` for a read-only report. For example, after adding two keys you might see
 
@@ -42,12 +54,13 @@ The list below the summary checks for a private file and compares the public fin
 
 On the old computer, open **I → 1** to review `~/.ssh`. Use **I → 2** for a specific config, **3** for one private key or **4** for a copied SSH folder. To work completely offline, run `sskeys --local discover`.
 
-1. Select the files and aliases to keep. Use arrows and Space, then Enter to review. **A** selects all, **N** clears and **Q** cancels. In a line prompt enter numbers such as `1,3`. Nothing starts selected.
-2. Confirm suggested default keys for hosts without an explicit `IdentityFile`. If several files might apply, choose the right one. For a missing key, locate the private file or press **S** to save the connection details locally. Return with **I → 5** to attach it later. A config alone cannot recover a private key.
-3. Choose **Local only** (default), **Ask before sync** or **Sync with Box**. Unlock protected keys when prompted. Check the fingerprint and all destinations before saving. A repeated fingerprint reuses the existing copy. Each identity has one policy for all of its destinations.
-4. Optionally verify access from this device. With **Sync with Box**, review the imported identities and confirm before anything uploads. Use **V** to retest individual destinations later.
+1. Review the counts for hosts, local files, external paths, unresolved entries and skipped hosts. Use **D** on a highlighted group to see the path and every destination. Line mode prints the details inline. Select the files and aliases to keep. Use arrows and Space, then Enter to review. **A** selects all, **N** clears and **Q** cancels. In a line prompt enter numbers such as `1,3`. Nothing starts selected.
+2. A path marked **external** requires its own approval, even after **A**. Check the full path and hosts, then press **Y** to let sskeys inspect and read that file. **F** lets you supply a different file, **S** keeps only the destination details locally and Enter skips the group. Missing files and unsupported paths do not silently fall back to another identity.
+3. Confirm suggested default keys for hosts without an explicit `IdentityFile`. If several files might apply, choose the right one. For a missing key, locate the private file or press **S** to save the connection details locally. Return with **I → 5** to attach it later. A config alone cannot recover a private key.
+4. Choose **Local only** (default), **Ask before sync** or **Sync with Box**. Unlock protected keys when prompted. Check the fingerprint and all destinations before saving. A repeated fingerprint reuses the existing copy. Each identity has one policy for all of its destinations.
+5. Optionally verify access from this device. With **Sync with Box**, review the imported identities and confirm before anything uploads. Use **V** to retest individual destinations later.
 
-The importer reads basic host settings, including login, port and a single jump alias. It resolves relative paths and `~/.ssh/` inside the selected folder. It never runs SSH config commands. Check warnings about dynamic rules, includes or paths outside that folder. Import creates independent copies. Your original files and SSH config stay in place. Later edits to originals do not update the copies.
+The importer reads basic host settings, including login, port and a single jump alias. It resolves relative paths and `~/.ssh/` inside the selected folder. Other `~/` and `%d/` key paths refer to the current user’s home. Absolute local key paths outside the selected directory are grouped by path. An external file remains unchecked until you allow access. SSH config commands never run. Review unsupported expansion, links and conditional rules manually. Includes stay inside the selected folder. Import creates independent copies. Your original files and SSH config stay in place. Later edits to originals do not update the copies.
 
 Use **M** or `sskeys preferences` to change sync policy, link or detach a server, or enable managed aliases. **M → 5** can set a default key for unmatched hosts on this computer. This can expose the public identity to other SSH servers. Review wildcard rules and included configs first. GitHub has a separate default in **2 → 3**.
 
@@ -59,7 +72,7 @@ The local inventory works without a server. If you already have v1 keys, keep th
 
 ### Check compatibility
 
-Starting with v2.2.1, the home screen shows the Box SSH API version and whether it is compatible. Use **O → 4** or `sskeys box check` to see both versions. Version 2.3 requires both sides to be at least v2.3.0 and below v2.4.0. Patch numbers can differ.
+Starting with v2.2.1, the home screen shows the Box SSH API version and whether it is compatible. Use **O → 4** or `sskeys box check` to see both versions. Use Box SSH API v2.3.1 with sskeys v2.4.0. The API accepts both v2.3.x and v2.4.x clients. Box API v2.3.0 requires a server update before v2.4 clients can sign in.
 
 | Message | What to do |
 | --- | --- |
@@ -116,7 +129,7 @@ For example, when two devices change the port of the same server, **X** shows bo
 
 The launchers use a published GitHub release. Check `sskeys --help` for `box token`. If your release lacks this command, [build from source](#build-and-release). Download the launcher, inspect it, then run it.
 
-**Windows PowerShell**
+**Portable Windows launcher** (optional, where PowerShell scripts are permitted)
 
 ```powershell
 Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/50UM3N/sskeys/main/run.ps1 -OutFile .\run.ps1
@@ -134,11 +147,19 @@ sh run.sh
 
 The launchers download one binary and compare its SHA-256 digest with the release's `checksums.txt`. This detects a mismatch. Both files come from the same GitHub repository. Only run a launcher and release you trust. For a specific version, replace `main` in the launcher URL with a tag and set `SSKEYS_VERSION` to the same tag, for example `v1.0.0`.
 
-Choose **Install sskeys** in the menu or run `.\run.ps1 install` or `sh run.sh install`. The command copies the binary to `~/.local/bin` and prints PATH instructions if needed. It leaves shell profiles and the registry alone. On Windows, `~` is your user profile directory.
+For a portable copy choose **Install sskeys** in the menu or run `.\run.ps1 install` or `sh run.sh install`. The command copies the binary to `~/.local/bin` and prints PATH instructions if needed. It leaves shell profiles and the registry alone. On Windows, `~` is your user profile directory.
 
 Run `sskeys version` to see the current build. `sskeys check-update` explicitly queries [GitHub's latest release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). Run the launcher again with `install` to replace your installed copy after confirmation.
 
 ## First connection
+
+If another VPN or the local network already reaches Box, leave it running. sskeys tests the configured Box over HTTPS before suggesting a connection. A certificate, login or compatibility error needs attention in **O**, even with an active VPN.
+
+Use **O → 4** to inspect connectivity, the selected network interface, visible VPNs, TLS and account status. **7 → S** or `sskeys vpn status` checks the saved profile and routing conflicts. Some platforms cannot identify every tunnel or route. A matching route does not prove that Box is available.
+
+On a conflict you can retry Box on the existing network, work offline for the rest of this run, or inspect details. Address collisions, duplicate identities visible to WireGuard, overlapping routes and incomplete route inspection block a new tunnel. Ordinary exit disconnects only a tunnel started during this run.
+
+Follow these steps to start a new WireGuard tunnel.
 
 1. Open **7  WireGuard**. With an existing profile choose **C  Connect**. Otherwise paste one trusted client profile, enter `END` on a separate line and confirm saving. A native terminal hides the paste.
 2. Check the endpoint, routes and DNS. A default route can interrupt a remote SSH session. Confirm **Connect until you exit sskeys?**
@@ -293,4 +314,4 @@ go build -trimpath -o sskeys .
 
 On Windows, build with `go build -trimpath -o sskeys.exe .`. Run `sskeys --help` for the full command list and `sskeys licenses` for the [dependencies' licenses](THIRD_PARTY_LICENSE.txt).
 
-In the standalone repository, a push of a version tag such as `v1.0.0` triggers [the release workflow](.github/workflows/release.yml). It checks the CLI on three runner platforms, builds six binaries and publishes them with checksums. The launcher and update URLs assume a public `50UM3N/sskeys` repository.
+In the standalone repository, a push of a version tag such as `v1.0.0` triggers [the release workflow](.github/workflows/release.yml). It checks the CLI on three runner platforms and builds six binaries plus both Windows installers. The release includes all eight SHA-256 entries in `checksums.txt`. For a local Windows build, place both native executables in `dist` and run `./packaging/windows/Build-Installers.ps1 -Tag v2.4.0 -Directory dist -FetchCompiler` from a development shell. Use `-Compiler PATH` for an existing Inno Setup compiler. The launcher and update URLs assume a public `50UM3N/sskeys` repository.

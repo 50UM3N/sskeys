@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -17,6 +16,17 @@ import (
 // startVPN lets the direct key-creation commands proceed when a tunnel
 // cannot be inspected or connected.
 func (a *app) startVPN() error {
+	s, err := a.boxSettings()
+	if err != nil || s.Offline {
+		return nil
+	}
+	if s.IP != "" {
+		a.refreshBox(false)
+		if !a.health.needsNetwork() {
+			a.printBox()
+			return nil
+		}
+	}
 	if err := a.vpnAction(""); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, errCancelled) {
 			return err
@@ -29,21 +39,13 @@ func (a *app) startVPN() error {
 
 // vpnAction keeps inspection read-only and serializes each tunnel change.
 func (a *app) vpnAction(action string) error {
-	path := filepath.Join(a.dir, "sskeys.conf")
+	path := a.vpnProfile()
 	if action == "" {
 		return a.panel(path)
 	}
 	if action == "status" {
-		heading("WireGuard   /   sskeys")
-		if _, err := os.Lstat(path); os.IsNotExist(err) {
-			fmt.Println("  No saved WireGuard profile. Run sskeys vpn setup to import one.")
-			return nil
-		}
-		s, err := a.tunnelState(path, false)
-		if err == nil {
-			printState(s)
-		}
-		return err
+		heading("Network and WireGuard")
+		return a.printNetwork(true)
 	}
 	lock, err := a.lock()
 	if err != nil {
@@ -132,6 +134,7 @@ func printState(s vpn.State) {
 // printRoutes shows the routing impact before any save or connection.
 func printRoutes(cfg vpn.Config) {
 	field("Endpoint", cfg.Endpoint)
+	field("Address", cfg.Address)
 	field("Routes", cfg.AllowedIPs)
 	if cfg.DNS != "" {
 		field("DNS", cfg.DNS)
@@ -145,6 +148,7 @@ func printRoutes(cfg vpn.Config) {
 // tunnel change can request administrator privileges.
 func (a *app) panel(path string) error {
 	heading("WireGuard   /   sskeys")
+	a.printNetwork(false)
 	_, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		printTools(vpn.Config{})
@@ -169,12 +173,6 @@ func (a *app) panel(path string) error {
 	}
 	printRoutes(cfg)
 	printTools(cfg)
-	state, err := a.tunnelState(path, true)
-	if err != nil {
-		fmt.Println("  Status unavailable.", err)
-	} else {
-		printState(state)
-	}
 	for {
 		fmt.Println("\n  " + paint(accent, "C") + "  Connect      " + paint(accent, "D") + "  Disconnect")
 		fmt.Println("  " + paint(accent, "S") + "  Check        " + paint(accent, "N") + "  Replace profile")
@@ -327,6 +325,10 @@ func (a *app) confirmConnection(path string, cfg vpn.Config) (err error) {
 	if a.session != nil {
 		fmt.Println("  This session already owns the tunnel. Choose Check or Disconnect.")
 		return nil
+	}
+	ready, err := a.reviewNetwork(cfg)
+	if err != nil || !ready {
+		return err
 	}
 	if runtime.GOOS == "windows" {
 		fmt.Println("  WireGuard setup and tunnel changes require an Administrator terminal.")
