@@ -16,11 +16,11 @@ var color = term.IsTerminal(int(os.Stdout.Fd())) && os.Getenv("NO_COLOR") == "" 
 	os.Getenv("WT_SESSION") != "" || os.Getenv("TERM") != "")
 
 const (
-	accent  = "1;36"
+	accent  = "1;96"
 	bold    = "1"
-	muted   = "2"
-	good    = "32"
-	caution = "33"
+	muted   = "90"
+	good    = "92"
+	caution = "93"
 )
 
 // paint adds emphasis only after column widths have been calculated.
@@ -41,10 +41,22 @@ func width() int {
 
 // heading starts a new section without clearing the user's scrollback.
 func heading(title string) {
-	fmt.Printf("\n  %s\n  %s\n", paint(accent, title), paint(muted, strings.Repeat("-", min(max(width()-4, 1), 64))))
+	fmt.Printf("\n  %s  %s\n", paint(accent, title), rule(title))
 }
 
 // field aligns a short label and its value across status and detail screens.
 func field(label, value string) {
 	fmt.Printf("  %s  %s\n", paint(muted, fmt.Sprintf("%-11s", label)), value)
+}
+
+func rule(title string) string {
+	glyph := "-"
+	if color {
+		glyph = "─"
+	}
+	return paint(muted, strings.Repeat(glyph, max(0, min(width()-6, 80)-len(title))))
+}
+
+func masthead() {
+	fmt.Printf("\n  %s  %s  %s\n\n", paint("1;30;106", " sskeys "), paint(bold, version), rule("sskeys    "+version))
 }

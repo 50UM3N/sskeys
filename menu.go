@@ -17,17 +17,17 @@ type menuAction struct {
 
 var actions = [][2]menuAction{
 	{{"1", "server", "New server key"}, {"7", "vpn", "WireGuard"}},
-	{{"2", "github", "New GitHub key"}, {"L", "link", "Link Git checkout"}},
-	{{"3", "list", "List keys"}, {"S", "sync", "Rebuild SSH config"}},
-	{{"4", "show", "Show public key"}, {"8", "install", "Install sskeys"}},
-	{{"E", "export", "Export public JSON"}, {"9", "check-update", "Check for updates"}},
-	{{"B", "backup", "Encrypt key backup"}, {"R", "restore", "Restore backup"}},
-	{{"5", "edit", "Edit server"}, {"?", "help", "Command guide"}},
-	{{"6", "archive", "Archive alias"}, {"0", "quit", "Quit"}},
+	{{"2", "github", "New GitHub key"}, {"8", "install", "Install sskeys"}},
+	{{"3", "list", "List keys"}, {"9", "check-update", "Check for updates"}},
+	{{"4", "show", "Show public key"}, {"L", "link", "Link Git checkout"}},
+	{{"5", "edit", "Edit server"}, {"S", "sync", "Rebuild aliases"}},
+	{{"6", "archive", "Archive alias"}, {"R", "restore", "Restore local file"}},
+	{{"E", "export", "Export public JSON"}, {"?", "help", "Command guide"}},
+	{{"B", "backup", "Encrypt local backup"}, {"0", "quit", "Quit"}},
 }
 
 var boxActions = [][2]menuAction{
-	{{"O", "box", "Connect or configure"}, {"P", "box backup", "Back up all keys"}},
+	{{"O", "box", "Connection settings"}, {"P", "box backup", "Back up all keys"}},
 	{{"G", "box restore", "Restore from Box"}, {"X", "box sync", "Compare and sync"}},
 }
 
@@ -45,45 +45,19 @@ func actionFor(choice string) menuAction {
 	return menuAction{command: strings.ToLower(choice)}
 }
 
-// options stacks the two sections on narrow terminals.
-func options(local bool) {
-	if width() < 56 {
-		for column, title := range []string{"Keys", "Tools"} {
-			fmt.Printf("\n  %s\n", paint(bold, title))
-			for _, row := range actions {
-				fmt.Printf("  %s  %s\n", paint(accent, row[column].key), row[column].title)
-			}
-		}
-	} else {
-		fmt.Printf("\n  %s%s\n", paint(bold, fmt.Sprintf("%-27s", "Keys")), paint(bold, "Tools"))
-		for _, row := range actions {
-			fmt.Printf("  %s  %-22s  %s  %s\n", paint(accent, row[0].key), row[0].title, paint(accent, row[1].key), row[1].title)
-		}
-	}
-	if !local {
-		fmt.Printf("\n  %s\n", paint(bold, "Box"))
-		for _, row := range boxActions {
-			if width() < 56 {
-				for _, item := range row {
-					fmt.Printf("  %s  %s\n", paint(accent, item.key), item.title)
-				}
-			} else {
-				fmt.Printf("  %s  %-22s  %s  %s\n", paint(accent, row[0].key), row[0].title, paint(accent, row[1].key), row[1].title)
-			}
-		}
-	}
-	fmt.Println()
-}
-
 // menu always opens on the inventory. A failed profile check leaves the key
 // actions usable. A local session only checks WireGuard on explicit request.
 func (a *app) menu(local bool) error {
+	if !local {
+		if err := a.startup(); err != nil {
+			return err
+		}
+	}
 	for {
 		if _, err := a.overview(local); err != nil {
 			fmt.Fprintln(os.Stderr, "  Inventory:", err)
 		}
-		options(local)
-		choice, err := a.ask("Action (Enter to refresh)", "")
+		choice, err := a.menuChoice(a.homeGroups(local), true)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -94,6 +68,9 @@ func (a *app) menu(local bool) error {
 			return err
 		}
 		if choice == "" {
+			if !local {
+				a.refreshBox(true)
+			}
 			continue
 		}
 		action := actionFor(choice)
@@ -124,6 +101,9 @@ func (a *app) menu(local bool) error {
 			err = a.status(local)
 		case "vpn", "list", "sync", "install", "check-update", "help":
 			err = a.run([]string{cmd})
+			if cmd == "vpn" && !local {
+				a.refreshBox(true)
+			}
 		default:
 			err = errors.New("choose a listed shortcut or command")
 		}
@@ -136,7 +116,7 @@ func (a *app) menu(local bool) error {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "sskeys:", err)
 		}
-		if a.tty {
+		if a.tty && cmd != "box" {
 			fmt.Println()
 			if _, err := a.ask("Enter to return to the menu", ""); err != nil && !errors.Is(err, errCancelled) {
 				return err

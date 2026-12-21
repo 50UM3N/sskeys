@@ -8,6 +8,7 @@
 - 2026-12 — Encrypted and signed private key backup, with recovery to a clean profile and a new local passphrase.
 - 2026-12 — In-menu installation of missing WireGuard tools and session-owned tunnel cleanup. Verified a live Linux tunnel with two isolated peers.
 - 2026-12 — Version 2 Box connection, vault backup, conflict review, full recovery and verified transfer to a replacement server.
+- 2026-12 — Version 2.1 device-bound app tokens, certificate setup, startup checks, diagnostics and keyboard menus.
 
 ## Current
 

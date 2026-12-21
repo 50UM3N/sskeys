@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+
 	"strings"
 	"time"
 
@@ -22,14 +23,16 @@ import (
 // The saved server is an invitation to reconnect. Credentials, login tokens,
 // private files and decrypted vault data never enter this document.
 type boxSettings struct {
-	IP       string              `json:"ip,omitempty"`
-	Port     int                 `json:"port,omitempty"`
-	CA       string              `json:"ca,omitempty"`
-	Login    string              `json:"login,omitempty"`
-	UserID   string              `json:"userId,omitempty"`
-	Offline  bool                `json:"offline,omitempty"`
-	LastSync time.Time           `json:"lastSync,omitempty"`
-	Marks    map[string]syncMark `json:"marks,omitempty"`
+	IP         string              `json:"ip,omitempty"`
+	Port       int                 `json:"port,omitempty"`
+	CA         string              `json:"ca,omitempty"`
+	Login      string              `json:"login,omitempty"`
+	UserID     string              `json:"userId,omitempty"`
+	TokenID    string              `json:"tokenId,omitempty"`
+	Credential string              `json:"credential,omitempty"`
+	Offline    bool                `json:"offline,omitempty"`
+	LastSync   time.Time           `json:"lastSync,omitempty"`
+	Marks      map[string]syncMark `json:"marks,omitempty"`
 }
 
 type syncMark struct {
@@ -39,6 +42,7 @@ type syncMark struct {
 	File     string `json:"file"`
 }
 
+var credentialPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 var boxLogin = regexp.MustCompile("^[a-z][a-z0-9_-]{1,31}$")
 
 func (s boxSettings) endpoint() string {
@@ -67,7 +71,8 @@ func (a *app) boxSettings() (boxSettings, error) {
 		return s, err
 	}
 	if json.Unmarshal(raw, &s) != nil || (s.IP == "" && !s.Offline) || (s.IP != "" &&
-		(checkBoxIP(s.IP) != nil || sshconfig.CheckPort(s.Port) != nil || !boxLogin.MatchString(s.Login) || s.UserID == "" ||
+		(checkBoxIP(s.IP) != nil || sshconfig.CheckPort(s.Port) != nil || (s.Login != "" || s.UserID != "") && (!boxLogin.MatchString(s.Login) || s.UserID == "") ||
+			s.Credential != "" && (!credentialPattern.MatchString(s.Credential) || s.TokenID == "" || s.UserID == "") ||
 			s.CA != "" && !filepath.IsAbs(s.CA))) {
 		return boxSettings{}, errors.New("invalid Box preferences, choose Configure to enter the server again")
 	}
@@ -89,11 +94,19 @@ func (a *app) selectBox(s boxSettings, client *box.Client) error {
 		return err
 	}
 	defer lock.Close()
-	if previous, err := a.boxSettings(); err == nil && previous.sameAccount(s) {
+	previous, _ := a.boxSettings()
+	s.Marks = nil
+	s.LastSync = time.Time{}
+	if previous.UserID != "" && previous.UserID == s.UserID && previous.endpoint() == s.endpoint() {
 		s.Marks, s.LastSync = previous.Marks, previous.LastSync
 	}
 	if err := a.writeBox(s); err != nil {
 		return err
+	}
+	if previous.Credential != s.Credential {
+		if e := previous.removeToken(); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+		}
 	}
 	a.signOut()
 	a.server, a.client = s, client
@@ -101,166 +114,84 @@ func (a *app) selectBox(s boxSettings, client *box.Client) error {
 }
 
 func (a *app) signOut() {
+	clear(a.access)
+	a.access = nil
 	if a.client != nil {
 		a.client.Close()
 		a.client = nil
 	}
 }
 
-func (a *app) printBox() {
-	s, err := a.boxSettings()
-	switch {
-	case a.client != nil:
-		field("Box", paint(good, "Signed in")+"   "+a.server.Login+" @ "+a.server.endpoint())
-	case err != nil:
-		field("Box", "Check preferences   O  Configure")
-	case s.Offline:
-		field("Box", "Offline only")
-	case s.IP == "":
-		field("Box", "Local only   O  Connect to Box")
-	default:
-		field("Box", "Signed out   "+s.Login+" @ "+s.endpoint())
-	}
-	if !s.LastSync.IsZero() {
-		field("Last sync", s.LastSync.Local().Format("02 Jan 2006 15:04"))
-	}
-}
-
-// loginBox checks the TLS server and catalog before requesting credentials.
-// A replacement server always starts with a fresh trust decision.
-func (a *app) loginBox(s boxSettings, configure bool) (*box.Client, boxSettings, error) {
-	heading("Connect to Box")
-	if configure || s.IP == "" {
-		ip, err := a.checked("Box IP address", s.IP, checkBoxIP)
-		if err != nil {
-			return nil, s, err
-		}
-		if ip != s.IP {
-			s.CA = ""
-		}
-		s.IP = ip
-		if s.Port == 0 {
-			s.Port = 443
-		}
-		_, err = a.checked("HTTPS port", strconv.Itoa(s.Port), func(v string) error {
-			n, err := strconv.Atoi(v)
-			if err != nil {
-				return errors.New("enter a numeric HTTPS port")
-			}
-			if err := sshconfig.CheckPort(n); err != nil {
-				return err
-			}
-			if s.Port != n {
-				s.CA = ""
-			}
-			s.Port = n
-			return nil
-		})
-		if err != nil {
-			return nil, s, err
-		}
-	}
-	field("Endpoint", "https://"+s.endpoint())
-	client, err := box.Connect(a.ctx, s.IP, s.Port, s.CA)
-	if errors.Is(err, box.ErrCertificate) {
-		fmt.Println("  Box certificate is untrusted. Check the CA fingerprint with your administrator.")
-		path, e := a.ask("Trusted Box CA file (.crt or .pem, Enter to cancel)", "")
-		if e != nil {
-			return nil, s, e
-		}
-		if path == "" {
-			return nil, s, errCancelled
-		}
-		s.CA, e = filepath.Abs(path)
-		if e != nil {
-			return nil, s, e
-		}
-		client, err = box.Connect(a.ctx, s.IP, s.Port, s.CA)
-	}
-	if err != nil {
-		return nil, s, err
-	}
-	field("Catalog", paint(good, "Verified")+"   sskeys v2")
-	login, err := a.checked("Box login", s.Login, func(value string) error {
-		if !boxLogin.MatchString(value) {
-			return errors.New("enter your Box login")
-		}
-		return nil
-	})
-	if err != nil {
-		client.Close()
-		return nil, s, err
-	}
-	password, err := a.secret("Box password (hidden)", false)
-	if err != nil {
-		client.Close()
-		return nil, s, err
-	}
-	defer clear(password)
-	if err = client.Login(a.ctx, login, password); err != nil {
-		client.Close()
-		return nil, s, err
-	}
-	return client, boxSettings{IP: s.IP, Port: s.Port, CA: s.CA, Login: client.LoginName, UserID: client.UserID}, nil
-}
-
-// connectBox changes the saved server only after successful authentication.
-func (a *app) connectBox(configure bool) error {
-	if a.client != nil && !configure {
-		return nil
-	}
-	s, err := a.boxSettings()
-	if err != nil && !configure {
-		return err
-	}
-	if s.Offline && !configure {
-		yes, e := a.confirm("Leave offline mode and connect to Box?")
-		if e != nil {
-			return e
-		}
-		if !yes {
-			return errCancelled
-		}
-	}
-	client, s, err := a.loginBox(s, configure)
-	if err != nil {
-		return err
-	}
-	if err := a.selectBox(s, client); err != nil {
-		client.Close()
-		return err
-	}
-	fmt.Println(paint(good, "  Signed in. No keys have been transferred."))
-	return nil
-}
-
+// boxAction is shared between shortcuts, the connection screen and scripts.
 func (a *app) boxAction(action string) error {
 	if a.localOnly {
 		return errors.New("Box is disabled for this --local session")
 	}
-	if action == "" {
+	switch action {
+	case "":
 		return a.boxMenu()
-	}
-	if action == "offline" {
+	case "check":
+		return a.diagnostics()
+	case "connect":
+		return a.configureBox(false)
+	case "certificate":
+		return a.configureBox(true)
+	case "security":
 		s, err := a.boxSettings()
 		if err != nil {
 			return err
 		}
-		s.Offline = true
-		if err := a.selectBox(s, nil); err != nil {
+		if s.IP == "" || s.Offline {
+			return errors.New("connect to a verified Box first")
+		}
+		url := "https://" + s.endpoint() + "/security"
+		field("Manage", url)
+		if !a.tty {
+			return nil
+		}
+		if err := linkAction(a.ctx, url, false); err != nil {
+			return errors.New("open the printed URL in your browser")
+		}
+		return nil
+	case "token":
+		return a.connectBox(true)
+	case "login":
+		return a.connectBox(false)
+	case "offline", "logout":
+		s, err := a.boxSettings()
+		if err != nil {
 			return err
 		}
-		fmt.Println("  Offline only. Changes stay local until you reconnect.")
-		return nil
-	}
-	if action == "connect" {
-		return a.connectBox(true)
-	}
-	if action != "backup" && action != "restore" && action != "sync" && action != "migrate" {
-		return errors.New("use box connect, backup, restore, sync, migrate or offline")
+		a.signedOut = true
+		a.health = boxHealth{}
+		a.signOut()
+		if action == "logout" {
+			if s.IP == "" {
+				return nil
+			}
+			s.Credential = ""
+			fmt.Println("  Signed out. The token can still be revoked in Box Security.")
+		} else {
+			s.Offline = true
+			fmt.Println("  Offline mode saved. Reconnect in Box settings to resume.")
+		}
+		return a.selectBox(s, nil)
+	case "backup", "restore", "sync", "migrate", "list":
+	default:
+		return errors.New("run sskeys --help for Box commands")
 	}
 	if err := a.connectBox(false); err != nil {
 		return err
+	}
+	defer a.dropEndedSession()
+	if action == "list" || (action == "sync" && a.client.Scope == "metadata") {
+		return a.boxInventory()
+	}
+	if action == "sync" && a.client.Scope != "full" {
+		return fmt.Errorf("two-way sync needs full access. Use the %s action instead", a.client.Scope)
+	}
+	if a.client.Scope != "full" && a.client.Scope != action && !(action == "migrate" && a.client.Scope == "restore") {
+		return fmt.Errorf("%w. Choose a token with %s access in Box Security", box.ErrScope, action)
 	}
 	var err error
 	if action == "migrate" {
@@ -268,29 +199,73 @@ func (a *app) boxAction(action string) error {
 	} else {
 		err = a.transfer(action, "", nil)
 	}
-	if errors.Is(err, box.ErrUnauthorized) {
-		a.signOut()
-	}
 	return err
 }
 
+func (a *app) dropEndedSession() {
+	if a.client != nil && !a.client.Active() {
+		a.signOut()
+		a.signedOut = true
+	}
+}
+
+func (a *app) boxInventory() error {
+	rows, err := a.client.List(a.ctx)
+	if err != nil {
+		return err
+	}
+	heading("Box / Inventory")
+	for _, row := range rows {
+		field(row.Alias, fromBox(row).target()+"   "+row.Status)
+	}
+	fmt.Printf("  %d public records. No transfers.\n", len(rows))
+	return nil
+}
+
+var connectionItems = []menuAction{
+	{"1", "connect", "Set up server"},
+	{"2", "certificate", "Certificate trust"},
+	{"3", "token", "Enter an app token"},
+	{"4", "check", "Run diagnostics"},
+	{"5", "logout", "Sign out & forget"},
+	{"6", "login", "Resume sign-in"},
+	{"L", "list", "Box inventory"},
+	{"B", "backup", "Back up keys"},
+	{"R", "restore", "Restore keys"},
+	{"S", "sync", "Compare & sync"},
+	{"M", "migrate", "Move to new Box"},
+	{"W", "security", "Open Box Security"},
+	{"F", "offline", "Work offline"},
+	{"0", "back", "Back"},
+}
+
 func (a *app) boxMenu() error {
-	choices := map[string]string{"c": "connect", "b": "backup", "r": "restore", "s": "sync", "m": "migrate", "f": "offline"}
 	for {
-		heading("Box   /   server and sync")
+		heading("Box / Connection settings")
 		a.printBox()
-		fmt.Println("\n  C  Configure or sign in       S  Compare and sync")
-		fmt.Println("  B  Back up all keys          R  Restore from Box")
-		fmt.Println("  M  Copy to replacement Box   F  Offline only")
-		choice, err := a.ask("Action (Enter to return)", "")
+		if s, _ := a.boxSettings(); s.IP != "" && !s.Offline {
+			field("Manage", "https://"+s.endpoint()+"/security")
+		}
+		groups := []commandGroup{{"Connection", connectionItems[:6]}, {"Vault", a.available(connectionItems[6:11])}, {"Session", connectionItems[11:]}}
+		choice, err := a.menuChoice(groups, false)
 		if err != nil {
 			return err
 		}
-		if choice == "" || strings.EqualFold(choice, "q") {
+		if choice == "" || choice == "back" || strings.EqualFold(choice, "q") {
 			return nil
 		}
-		action, ok := choices[strings.ToLower(choice)]
-		if !ok {
+		action := map[string]string{"c": "connect", "0": "back"}[strings.ToLower(choice)]
+		for _, item := range connectionItems {
+			if strings.EqualFold(item.key, choice) || strings.EqualFold(item.command, choice) {
+				action = item.command
+				break
+			}
+		}
+		if action == "back" {
+			return nil
+		}
+		if action == "" {
+			fmt.Println("  Choose a listed shortcut.")
 			continue
 		}
 		if err := a.boxAction(action); err != nil {
@@ -301,17 +276,22 @@ func (a *app) boxMenu() error {
 				fmt.Fprintln(os.Stderr, "  Box:", err)
 			}
 		}
+		if a.tty {
+			if _, e := a.ask("Enter to return to Box settings", ""); e != nil && !errors.Is(e, errCancelled) {
+				return e
+			}
+		}
 	}
 }
 
 // offerUpload runs after the local commit has released its lock. A failed
 // connection or declined upload cannot turn a local success into data loss.
 func (a *app) offerUpload(k record, pass []byte) {
-	if a.localOnly || !a.tty {
+	if a.localOnly || !a.tty || a.signedOut || a.client != nil && a.client.Scope != "full" && a.client.Scope != "backup" {
 		return
 	}
 	s, err := a.boxSettings()
-	if err != nil || s.IP == "" || s.Offline {
+	if err != nil || s.IP == "" || s.UserID == "" || s.Offline {
 		return
 	}
 	if a.client != nil && !s.sameAccount(a.server) {
@@ -322,10 +302,14 @@ func (a *app) offerUpload(k record, pass []byte) {
 		return
 	}
 	if err = a.connectBox(false); err == nil {
-		err = a.transfer("backup", k.Fingerprint, pass)
-	}
-	if errors.Is(err, box.ErrUnauthorized) {
-		a.signOut()
+		if !s.sameAccount(a.server) || s.TokenID != a.server.TokenID {
+			err = errors.New("account or token changed, review the destination again")
+		} else if a.client.Scope != "backup" && a.client.Scope != "full" {
+			err = box.ErrScope
+		} else {
+			err = a.transfer("backup", k.Fingerprint, pass)
+		}
+		a.dropEndedSession()
 	}
 	if err != nil && !errors.Is(err, errCancelled) {
 		fmt.Fprintln(os.Stderr, "  Saved locally. Retry using Box and sync.", err)

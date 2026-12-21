@@ -240,17 +240,31 @@ func (a *app) resolve(s syncStep, left, right string) (string, error) {
 			fmt.Println("  This account has no private copy on the destination.")
 		}
 	}
+	allowLocal := left == "Source" || a.client.Scope != "restore"
+	allowBox := left == "Source" || (a.client.Scope != "backup" && s.remote.HasVault)
 	for {
-		fmt.Printf("  1  Keep %s    2  Keep %s    3  Review details    4  Skip\n", left, right)
+		if allowLocal {
+			fmt.Printf("  1  Keep %s  ", left)
+		}
+		if allowBox {
+			fmt.Printf("  2  Keep %s  ", right)
+		}
+		fmt.Println("  3  Review details    4  Skip")
 		choice, err := a.ask("Choose", "4")
 		if err != nil {
 			return "", err
 		}
 		switch choice {
 		case "1":
-			return uploadKey, nil
+			if allowLocal {
+				return uploadKey, nil
+			}
+			return "", box.ErrScope
 		case "2":
-			return restoreKey, nil
+			if allowBox {
+				return restoreKey, nil
+			}
+			return "", box.ErrScope
 		case "3":
 			for _, side := range []struct {
 				label string
@@ -265,7 +279,7 @@ func (a *app) resolve(s syncStep, left, right string) (string, error) {
 		case "4":
 			return skipKey, nil
 		default:
-			fmt.Println("  Choose 1, 2, 3 or 4.")
+			fmt.Println("  Choose one of the listed numbers.")
 		}
 	}
 }
@@ -334,7 +348,7 @@ func (a *app) transfer(mode, only string, knownPass []byte) (result error) {
 	if err != nil {
 		return err
 	}
-	if current.Offline || !a.server.sameAccount(current) {
+	if current.Offline || !a.server.sameAccount(current) || current.TokenID != a.server.TokenID {
 		return errors.New("Box preferences changed, sign in again")
 	}
 	a.server = current

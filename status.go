@@ -12,7 +12,7 @@ import (
 // overview reads the inventory and managed SSH config once per screen. Only
 // detailed views check each key file. Opening the menu never asks for sudo.
 func (a *app) overview(local bool) (inventory, error) {
-	heading("sskeys   /   " + version)
+	masthead()
 	db, err := a.load()
 	if err != nil {
 		field("Local keys", paint(caution, "Inventory unavailable"))
@@ -34,25 +34,17 @@ func (a *app) overview(local bool) (inventory, error) {
 	if local {
 		field("WireGuard", "Skipped (--local)")
 	} else {
+		a.printVPN()
 		a.printBox()
-		path := filepath.Join(a.dir, "sskeys.conf")
-		state, statusErr := a.tunnelState(path, true)
-		switch {
-		case os.IsNotExist(statusErr):
-			field("WireGuard", "No saved profile")
-		case statusErr != nil:
-			field("WireGuard", paint(caution, "Unavailable")+"   Run sskeys vpn status")
-		case a.session != nil:
-			field("WireGuard", tunnelSummary(state)+"   Disconnects on exit")
-		default:
-			field("WireGuard", tunnelSummary(state))
-		}
 	}
 	return db, err
 }
 
 // status combines the summary and file checks without repeating the lookup.
 func (a *app) status(local bool) error {
+	if !local {
+		a.refreshBox(false)
+	}
 	db, err := a.overview(local)
 	if err != nil {
 		return err

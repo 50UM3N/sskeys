@@ -14,32 +14,44 @@ import (
 
 var errCancelled = errors.New("cancelled")
 
-// terminalInput lets an exit signal interrupt a blocked prompt on all three
-// platforms. At most one read is pending. Cancellation ends this invocation
-// and never hands the buffered reader to another prompt.
-type terminalInput struct{ context.Context }
+// terminalInput shares one pending read between the approval loop and the
+// next prompt. A successful poll never leaves a second consumer of stdin.
+type terminalInput struct {
+	context.Context
+	ready chan struct{}
+	buf   []byte
+	err   error
+}
 
-func (r terminalInput) Read(p []byte) (int, error) {
+func (r *terminalInput) wait() <-chan struct{} {
+	if r.ready == nil {
+		r.ready = make(chan struct{})
+		go func() {
+			buffer := make([]byte, 4096)
+			n, err := os.Stdin.Read(buffer)
+			r.buf, r.err = buffer[:n], err
+			close(r.ready)
+		}()
+	}
+	return r.ready
+}
+
+func (r *terminalInput) Read(p []byte) (int, error) {
 	if err := r.Err(); err != nil {
 		return 0, err
 	}
-	type result struct {
-		n   int
-		err error
-	}
-	done := make(chan result, 1)
-	buf := make([]byte, len(p))
-	go func() {
-		n, err := os.Stdin.Read(buf)
-		done <- result{n, err}
-	}()
 	select {
 	case <-r.Done():
 		return 0, r.Err()
-	case read := <-done:
-		copy(p, buf[:read.n])
-		clear(buf)
-		return read.n, read.err
+	case <-r.wait():
+		n := copy(p, r.buf)
+		clear(r.buf[:n])
+		r.buf = r.buf[n:]
+		if len(r.buf) > 0 {
+			return n, nil
+		}
+		r.ready = nil
+		return n, r.err
 	}
 }
 

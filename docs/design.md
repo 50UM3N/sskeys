@@ -14,12 +14,16 @@ Windows creates a manual-start [WireGuard tunnel service](https://github.com/Wir
 
 ## Box protocol and synchronization
 
-`GET /api/sskeys/catalog` returns version 2 and operations for login, logout, list, read and save. A server is an IP address and HTTPS port. For example, `192.0.2.10` with the default port uses `https://192.0.2.10/api/sskeys/catalog`. Each method and relative path must match the client allowlist. A successful login returns a short-lived session token, immutable account id and wrapped vault key.
+The HTTPS catalog at `GET /api/sskeys/catalog` advertises version 2. A 2.1 client checks the exact challenge, exchange, session, logout, list, read and save methods and paths before sending credentials. A saved CA applies only to the chosen connection.
+
+- `POST /api/sskeys/challenge` issues a single-use nonce. Each exchange proves possession of the installation's per-origin Ed25519 key. Sign LF-separated UTF-8 fields in order — protocol (`sskeys-v2.1`), nonce, app token, public key, display name, platform, architecture, version, action and request UUID or `-`. Key and signature use unpadded base64url. The server independently observes the source IP.
+- Initial approval or explicit replacement uses a short-lived, owner-bound URL on the verified server. Poll with a fresh signed exchange. Display the public-key fingerprint and code in both places. Approval retires the previous device before issuing its replacement. A cancelled, denied or expired request grants no access.
+- The ready response includes a scoped session, account ID, grant ID and deadlines. For private operations an app-token wrapper unlocks the existing vault key. Metadata-only sessions have no vault key. Renew on demand with a fresh device proof at the absolute deadline. An unexpected rejection requires reconnecting. Never replay a failed write.
 
 - The account wrapper uses a random 16-byte salt, PBKDF2-HMAC-SHA256 with 600000 iterations and a 32-byte result to protect a random 32-byte key. AES-256-GCM authenticates the UTF-8 string `sskeys-v2:wrap:` followed by the account id.
 - The vault key encrypts UTF-8 JSON containing the original OpenSSH file in `privateKey`, the SSH `passphrase` (empty if unprotected) and RFC3339 `createdAt`. The authenticated data is `sskeys-v2:secret:` followed by the public SHA-256 fingerprint. Both layers use fresh 12-byte nonces, appended 16-byte tags and standard padded base64.
 - Ed25519 signs the authenticated data string, encoded nonce and encoded ciphertext separated by LF. The CLI verifies the signature, unlocks the file and matches its public identity. Public destination settings can change independently and need review.
-- `~/.sskeys/box.json` keeps the selected server, CA path, login, account id, offline preference, last transfer time and per-fingerprint marks. A mark combines the public record id, metadata digest, local file digest and the account's remote vault entry id. A write requires the exact Box revision previewed by the operator. Version zero creates a new identity.
+- `~/.sskeys/box.json` keeps the selected server, CA path, login, account id, grant id, optional credential-store reference, offline preference, last transfer time and per-fingerprint marks. A mark combines the public record id, metadata digest, local file digest and the account's remote vault entry id. A write requires the exact Box revision previewed by the operator. Version zero creates a new identity.
 
 ```mermaid
 flowchart TD
@@ -39,7 +43,7 @@ An upload-only or restore-only operation asks before reversing direction. For ex
 
 ## Menu and status
 
-The action table in `menu.go` supplies shortcuts and command names. At widths below 56 columns, the key and tool menus stack. The inventory uses a table only when all columns fit. For long aliases and destinations, it switches to one record per block so the entire target remains visible. Redirected output, `TERM=dumb` and nonempty `NO_COLOR` disable ANSI styling.
+The action table in `menu.go` supplies shortcuts and command names. The grid uses three columns from 80 characters, two from 54 and one on smaller screens. Interactive terminals with room for the command grid support arrow keys. Plain output keeps the same shortcuts. The inventory uses a table only when all columns fit. For long aliases and destinations, it switches to one record per block so the entire target remains visible. Redirected output, `TERM=dumb` and nonempty `NO_COLOR` disable ANSI styling.
 
 Terminal prompts retry an invalid field using the same validation as the stored inventory. Piped commands stop on invalid input. At a regular terminal prompt `:back` cancels the action. Hidden input treats those characters as data. Ctrl+C cancels a hidden prompt and restores terminal settings.
 

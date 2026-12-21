@@ -27,7 +27,7 @@ const (
 
 var errSecret = errors.New("Box vault copy is damaged or does not match this SSH identity")
 
-// wrapped carries the password-protected key for one immutable Box user ID.
+// wrapped carries the app-token-protected key for one immutable Box user ID.
 type wrapped struct {
 	Salt       string `json:"salt"`
 	Nonce      string `json:"nonce"`
@@ -71,14 +71,14 @@ func gcm(key []byte) (cipher.AEAD, error) {
 
 // unlock uses v2's fixed parameters for interoperability with Web Crypto.
 // Neither the server response nor a file can change the work factor.
-func (w wrapped) unlock(password []byte, userID string) ([]byte, error) {
+func (w wrapped) unlock(token, userID string) ([]byte, error) {
 	salt, validSalt := decode(w.Salt, 16, 16)
 	nonce, validNonce := decode(w.Nonce, 12, 12)
 	ciphertext, validData := decode(w.Ciphertext, keyBytes+16, keyBytes+16)
 	if !validSalt || !validNonce || !validData {
 		return nil, errResponse
 	}
-	key, err := pbkdf2.Key(sha256.New, string(password), salt, 600000, keyBytes)
+	key, err := pbkdf2.Key(sha256.New, token, salt, 600000, keyBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +89,7 @@ func (w wrapped) unlock(password []byte, userID string) ([]byte, error) {
 	}
 	vault, err := aead.Open(nil, nonce, ciphertext, []byte("sskeys-v2:wrap:"+userID))
 	if err != nil {
-		return nil, errors.New("the Box password could not unlock this vault, keep the local copies")
+		return nil, errors.New("the Box app token could not unlock this vault, keep the local copies")
 	}
 	return vault, nil
 }
@@ -145,6 +145,9 @@ func (s Secret) signed(fingerprint string) []byte {
 // Seal signs the encrypted bytes with the identity unlocked by the caller.
 // A new random nonce is required even for a repeat backup of the same file.
 func (c *Client) Seal(fingerprint string, key ed25519.PrivateKey, data Material) (Secret, error) {
+	if err := c.authorize("save"); err != nil {
+		return Secret{}, err
+	}
 	aead, err := gcm(c.vault)
 	if err != nil {
 		return Secret{}, err
@@ -174,6 +177,9 @@ func (c *Client) Seal(fingerprint string, key ed25519.PrivateKey, data Material)
 // decrypt verifies account encryption and the SSH identity's signature
 // before any private key data is parsed.
 func (c *Client) decrypt(fingerprint, publicKey string, s Secret) (Material, error) {
+	if err := c.authorize("read"); err != nil {
+		return Material{}, err
+	}
 	aead, err := gcm(c.vault)
 	if err != nil {
 		return Material{}, err

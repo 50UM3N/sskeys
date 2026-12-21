@@ -1,6 +1,6 @@
 # sskeys
 
-Create and manage SSH keys for servers and GitHub repositories on this machine. The menu opens directly on your local keys, managed SSH aliases and optional WireGuard connection. Version 2 can also back up and restore managed keys with a compatible Box server.
+Create and manage SSH keys for servers and GitHub repositories on this machine. The menu shows your inventory, OpenSSH aliases, WireGuard and Box independently. Version 2.1 adds device approval and app tokens for an optional Box vault.
 
 ```text
 sskeys                                 Open the menu
@@ -18,9 +18,9 @@ The CLI runs as one binary on Windows, macOS and Linux, on x86-64 and ARM64. Gen
 
 ## Using the menu
 
-Type a shortcut or command name and press Enter. For example, `4` or `show` opens the active key list. Select a key by alias or by row, such as `#2`. Enter with no selection takes you back. At an ordinary terminal prompt, `:back` cancels the form. For a hidden passphrase or VPN paste, use Ctrl+C.
+Use the arrow keys and Enter on a supported terminal, or type a shortcut or command name and press Enter. Narrow screens and plain terminals use the line prompt. For example, `4` or `show` opens the active key list. Select a key by alias or by row, such as `#2`. Enter with no selection takes you back. At an ordinary terminal prompt, `:back` cancels the form. For a hidden passphrase or VPN paste, use Ctrl+C.
 
-Press Enter at the main menu to refresh, `?` for commands, or `0` to quit. Use `sskeys --local` to skip the automatic tunnel check. The menu adapts to narrow terminals. Set `NO_COLOR=1` to disable colors.
+Press Enter at the main menu to refresh, `?` for commands, or `0` to quit. With a saved profile the menu offers to connect once. A remembered app token can resume an approved session on startup. Use `sskeys --local` to skip the automatic VPN and Box checks. The menu adapts to narrow terminals. Set `NO_COLOR=1` to disable colors.
 
 Run `sskeys status` for a read-only report. For example, after adding two keys you might see
 
@@ -36,31 +36,43 @@ The list below the summary checks for a private file and compares the public fin
 
 The local inventory works without a server. If you already have v1 keys, keep the same user profile. Nothing uploads on startup.
 
-1. If your server requires a VPN, connect through **7** first. Keep the menu open.
-2. Choose **O → C**. Enter the server IP and optional HTTPS port (default 443). Use a verified CA file if prompted. Enter your Box login and password after certificate and catalog verification.
-3. Choose **P** to back up all managed keys. Review the destinations and archived entries. Approving sends the public settings and an encrypted copy of each private key with its SSH passphrase. Unlock previously protected keys when prompted. A failure on one key leaves successful transfers in place.
-4. After an interactive create, edit, archive or file restore, you can decline the upload and compare later. **O → F** remembers offline mode. Use `--local` to suppress Box for a single invocation.
-5. Use **G** on a new computer to restore your account's keys. Verify fingerprints and destinations. The CLI recreates the original OpenSSH files and rebuilds only its managed SSH configuration. Existing file paths and conflicting aliases have additional checks.
+1. Deploy the matching Box API and dashboard before connecting a 2.1 client. On the dashboard open **Security → Create token**, choose a unique name for this device, the needed scope and an expiry. Confirm with your Box password and save the token when shown. The default metadata scope can only list records. Choose full SSH access for two-way sync.
+2. Connect WireGuard if needed. Choose **O → 1**. Enter the server IP and HTTPS port (default 443). If prompted, enter a direct CA URL or choose a local file. Check the SHA-256 fingerprint independently with your administrator before approving it. The CLI verifies the server and catalog before keeping a copy of the CA for sskeys.
+3. Paste the app token at the hidden prompt. On first use, press **O** to open the approval link or **C** to copy it. You can use another trusted browser with access to Box. Signing in there returns you to this request. Match both the device ID and code, then approve. Wait for the terminal to confirm. Optional secure storage uses Windows Credential Manager, macOS Keychain or a Linux Secret Service. When storage is unavailable, enter the token next time.
+4. Choose **P** to back up all managed keys. Review the destinations and archived entries. Approving sends the public settings and an encrypted copy of each private key with its SSH passphrase. Unlock previously protected keys when prompted. A failure on one key leaves successful transfers in place.
+5. After an interactive create, edit, archive or file restore, you can decline the upload and compare later. **O → F** remembers offline mode. Use `--local` to suppress Box for a single invocation.
+6. Use **G** on a new computer to restore your account's keys. Verify fingerprints and destinations. The CLI recreates the original OpenSSH files and rebuilds only its managed SSH configuration. Existing file paths and conflicting aliases have additional checks.
 
 | Command | Behavior |
 | --- | --- |
 | `sskeys box` | Open the Box menu. |
-| `sskeys box connect` | Verify the server, sign in and remember the endpoint and login. Each process gets its own session. |
+| `sskeys box connect` | Configure the server and sign in with a device-bound app token. |
+| `sskeys box certificate` | Verify a replacement certificate for this Box. |
+| `sskeys box token` | Enter a new app token. |
+| `sskeys box login` | Resume access for a configured server. |
+| `sskeys box check` | Diagnose VPN, TLS, catalog, account and vault access. |
+| `sskeys box security` | Open the token and session controls in Box. |
+| `sskeys box list` | Read the public inventory with any approved scope. |
+| `sskeys box logout` | Sign out and forget the locally stored token. |
 | `sskeys box backup` | Review changes for all active and archived keys. |
 | `sskeys box restore` | Recover from the current account's encrypted vault. |
 | `sskeys box sync` | Compare both sides. For conflicts, keep Local, keep Box, inspect the differences or skip. |
 | `sskeys box migrate` | Copy to another reachable server and verify the destination by reading back each key. |
 | `sskeys box offline` | Sign out and stop offering uploads until explicitly reconnected. |
 
+**Lost device or reinstall.** Another installation cannot use your token on its own. Choose replacement and approve the new device from the one-time link. Approval ends the old device's sessions. Keep the new terminal open to collect the rotated token. If interrupted, rotate in Box Security and sign in again. For a lost token, revoke it and create a new one. Never copy the device signing file to another computer.
+
+**Access levels.** Backup permits listing and uploading. Restore permits listing and reading private copies. Full access permits both. A migration needs restore or full access on the source and full access on the destination for readback. The new connection is temporary.
+
 For example, when two devices change the port of the same server, **X** shows both versions. Choose **3** for details and **4** to leave both alone. A newer change made after preview requires another comparison. The original `sskeys sync` still rebuilds local aliases.
 
-**Changing servers.** Use **O → M** with both servers reachable. The CLI opens each source record locally and seals it for the destination account. The old vault stays intact. Choose **O → C** to switch after verification. If both servers use the same IP and port, use **G** to restore everything locally before the switch, verify your keys, configure the replacement and use **P**. Keep the original or a separate recovery file until a clean restore succeeds. This transfers SSH identities, leaving VPN profiles, remote access policies and other SSH files alone.
+**Changing servers.** Use **O → M** with both servers reachable. The CLI opens each source record locally and seals it for the destination account. The old vault stays intact. Choose **O → 1** to switch after verification. If both servers use the same IP and port, use **G** to restore everything locally before the switch, verify your keys, configure the replacement and use **P**. Keep the original or a separate recovery file until a clean restore succeeds. This transfers SSH identities, leaving VPN profiles, remote access policies and other SSH files alone.
 
-**Password changes.** Box operators share public key details. Each account unlocks its own private copies using its Box password. Use Account to change the password while the original is known. An administrative reset cannot decrypt a populated vault. Keep an independent recovery file for critical keys. See [security notes](docs/security.md#box-vault).
+**Password changes.** Box operators share public key details. Each account unlocks its own private copies using its Box password. Change the password under Account while the original is known. Password changes and resets revoke all app tokens. Create fresh ones afterwards. An administrative reset cannot decrypt a populated vault. Keep an independent recovery file for critical keys. See [security notes](docs/security.md#box-vault).
 
 ## Run from GitHub
 
-The launchers use a published GitHub release. Check `sskeys --help` for `box sync`. If your release lacks this command, [build from source](#build-and-release). Download the launcher, inspect it, then run it.
+The launchers use a published GitHub release. Check `sskeys --help` for `box token`. If your release lacks this command, [build from source](#build-and-release). Download the launcher, inspect it, then run it.
 
 **Windows PowerShell**
 
@@ -194,6 +206,6 @@ go run . --local
 go build -trimpath -o sskeys .
 ```
 
-On Windows, build with `go build -trimpath -o sskeys.exe .`. Run `sskeys --help` for the full command list and `sskeys licenses` for the [Go dependencies' license](THIRD_PARTY_LICENSE.txt).
+On Windows, build with `go build -trimpath -o sskeys.exe .`. Run `sskeys --help` for the full command list and `sskeys licenses` for the [dependencies' licenses](THIRD_PARTY_LICENSE.txt).
 
 In the standalone repository, a push of a version tag such as `v1.0.0` triggers [the release workflow](.github/workflows/release.yml). It checks the CLI on three runner platforms, builds six binaries and publishes them with checksums. The launcher and update URLs assume a public `50UM3N/sskeys` repository.

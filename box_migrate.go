@@ -31,13 +31,29 @@ func (a *app) migrateBox() error {
 		return errors.New("this account has no encrypted keys to copy")
 	}
 	fmt.Printf("  %d keys in your source vault, including archived keys.\n", len(keys))
-	target, settings, err := a.loginBox(boxSettings{}, true)
+	settings, err := a.configureEndpoint(boxSettings{})
+	if err != nil {
+		return err
+	}
+	if settings.endpoint() == a.server.endpoint() {
+		return errors.New("choose a different Box server")
+	}
+	target, err := a.verifyBox(&settings, false)
 	if err != nil {
 		return err
 	}
 	defer target.Close()
-	if settings.endpoint() == a.server.endpoint() || target.UserID == a.client.UserID {
+	auth, err := a.authorize(target, settings, true, true)
+	if err != nil {
+		return err
+	}
+	clear(auth.token)
+	settings = auth.settings
+	if target.UserID == a.client.UserID {
 		return errors.New("choose a different Box server")
+	}
+	if target.Scope != "full" {
+		return errors.New("the destination needs full access to verify copied keys")
 	}
 	existing, err := target.List(a.ctx)
 	if err != nil {

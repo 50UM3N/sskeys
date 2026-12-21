@@ -20,7 +20,7 @@ import (
 	"golang.org/x/term"
 )
 
-var version = "v2.0.0-dev"
+var version = "v2.1.0-dev"
 
 //go:embed THIRD_PARTY_LICENSE.txt
 var goLicense string
@@ -45,7 +45,14 @@ Recovery
 
 Box
   box              Open the Box connection and sync menu
-  box connect      Configure the server IP and HTTPS port, then sign in
+  box connect      Configure Box, verify TLS and use an app token
+  box token        Sign in with a new app token
+  box login        Resume access to the saved Box
+  box security     Open token management in your browser
+  box list         Inspect the public Box inventory
+  box certificate  Update the trusted certificate for this Box
+  box check        Diagnose the network, certificate and session
+  box logout       End the current session and forget the token
   box backup       Preview and back up all managed keys, including archived keys
   box restore      Review and restore your keys from Box
   box sync         Compare both sides and resolve changes
@@ -69,7 +76,7 @@ Tools
   install          Install this executable under ~/.local/bin
   version          Show the current version
   check-update     Compare with the latest public GitHub release
-  licenses         Show the dependencies' license`
+  licenses         Show the dependencies' licenses`
 
 type app struct {
 	home, dir string
@@ -80,6 +87,10 @@ type app struct {
 	localOnly bool
 	client    *box.Client
 	server    boxSettings
+	input     *terminalInput
+	health    boxHealth
+	access    []byte
+	signedOut bool
 }
 
 // main keeps diagnostics off stdout so an export can be redirected safely.
@@ -87,8 +98,9 @@ func main() {
 	home, err := os.UserHomeDir()
 	if err == nil {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-		a := &app{home: home, dir: filepath.Join(home, ".sskeys"), ctx: ctx,
-			in: bufio.NewReader(terminalInput{ctx}), tty: term.IsTerminal(int(os.Stdin.Fd()))}
+		input := &terminalInput{Context: ctx}
+		a := &app{input: input, home: home, dir: filepath.Join(home, ".sskeys"), ctx: ctx,
+			in: bufio.NewReader(input), tty: term.IsTerminal(int(os.Stdin.Fd()))}
 		err = a.execute(os.Args[1:])
 		stop()
 	}
@@ -146,7 +158,7 @@ func (a *app) run(args []string) error {
 			fmt.Println("sskeys", version)
 			return nil
 		case "licenses":
-			fmt.Println("Go, golang.org/x/crypto, golang.org/x/sys and golang.org/x/term")
+			fmt.Println("Go, golang.org/x/crypto, golang.org/x/sys, golang.org/x/term, go-keyring, wincred and dbus")
 			fmt.Print(goLicense)
 			return nil
 		case "install":
