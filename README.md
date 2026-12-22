@@ -62,9 +62,21 @@ On the old computer, open **I → 1** to review `~/.ssh`. Use **I → 2** for a 
 
 The importer reads basic host settings, including login, port and a single jump alias. It resolves relative paths and `~/.ssh/` inside the selected folder. Other `~/` and `%d/` key paths refer to the current user’s home. Absolute local key paths outside the selected directory are grouped by path. An external file remains unchecked until you allow access. SSH config commands never run. Review unsupported expansion, links and conditional rules manually. Includes stay inside the selected folder. Import creates independent copies. Your original files and SSH config stay in place. Later edits to originals do not update the copies.
 
-Use **M** or `sskeys preferences` to change sync policy, link or detach a server, or enable managed aliases. **M → 5** can set a default key for unmatched hosts on this computer. This can expose the public identity to other SSH servers. Review wildcard rules and included configs first. GitHub has a separate default in **2 → 3**.
+Use **M** or `sskeys preferences` to change sync policy, link or detach a server, or enable managed aliases. Each key can have up to 65 destinations. They have equal standing. Detaching the last one keeps the local key pair. Detaching a destination leaves access on that server unchanged. **M → 5** can set a default key for unmatched hosts on this computer. This can expose the public identity to other SSH servers. Review wildcard rules and included configs first. GitHub has a separate default in **2 → 3**.
 
 **P**, **G** and **X** offer a picker when multiple keys need work. To force selection even in line mode use `sskeys box backup --select`, `sskeys box restore --select`, `sskeys box sync --select` or `sskeys box migrate --select`. A full transfer includes all linked destinations. When restoring a new identity you can choose just some aliases. Partial restores stay local to protect the full backup. Local-only keys are excluded, including during migration. Changing the policy does not remove old backups. The independent **B** recovery file covers only the selected alias.
+
+## Authorize this server
+
+Run `sskeys authorize` or choose **A** while logged in to the **server account that should accept SSH logins**. Keep the current session open until a second login succeeds. The CLI edits only this account's `~/.ssh/authorized_keys`. Check whether the SSH server uses a different file, especially for Windows administrators.
+
+1. In Box Security create a **Public keys only** token for this server. Connect with **O**, approve the device, then choose **A → 1** or `sskeys authorize box`. Select the existing key by name and fingerprint. The server needs only the public line. Full access also works, but allows private key recovery.
+2. For an offline server use **A → 2** or `sskeys --local authorize paste` instead. Paste the single public line from **4** on the connecting computer. Type `END` on its own line. Do not paste a private key.
+3. Check the account, file and SHA-256 fingerprint against the connecting device before confirming. Anyone with the matching private key could gain access. Existing entries retain their options. A matching entry is never added a second time.
+4. After a Box selection you can separately confirm sharing an SSH alias, address, login and port with Box. Choose an address the connecting device can reach. If registration fails the local key stays installed. Check Box, then retry **A → 1** if needed.
+5. On the connecting device review **X** to bring in the new destination or use **M → 2** to link it locally. Verify that alias with **V → 1**, then review **X** to send the result. A new destination stays unverified until a successful check.
+
+Use **A → 3** (`sskeys --local authorize list`) to inspect fingerprints and line numbers. **A → 4** (`sskeys --local authorize remove`) removes just one line after you type the last eight fingerprint characters and confirm. Check another way in first. Existing SSH sessions, other entries and Box records stay in place. Avoid simultaneous edits to this file.
 
 ## Using Box
 
@@ -72,7 +84,7 @@ The local inventory works without a server. If you already have v1 keys, keep th
 
 ### Check compatibility
 
-Starting with v2.2.1, the home screen shows the Box SSH API version and whether it is compatible. Use **O → 4** or `sskeys box check` to see both versions. Use Box SSH API v2.3.1 with sskeys v2.4.0. The API accepts both v2.3.x and v2.4.x clients. Box API v2.3.0 requires a server update before v2.4 clients can sign in.
+Starting with v2.2.1, the home screen shows the Box SSH API version and whether it is compatible. Use **O → 4** or `sskeys box check` to see both versions. Update Box SSH API to v2.3.2 before using sskeys v2.5.0 online. This API accepts CLI versions from v2.3.0 up to, but excluding, v2.6.0.
 
 | Message | What to do |
 | --- | --- |
@@ -101,7 +113,7 @@ An incompatible pair blocks Box sign-in and transfers. Local SSH commands and `-
 | `sskeys box login` | Resume access for a configured server. |
 | `sskeys box check` | Check VPN, TLS, CLI and API versions, required endpoints, account and vault access. |
 | `sskeys box security` | Open the token and session controls in Box. |
-| `sskeys box list` | Read the public inventory with any approved scope. |
+| `sskeys box list` | List keys and all linked destinations with metadata, backup, restore or full access. |
 | `sskeys box logout` | Sign out and forget the locally stored token. |
 | `sskeys box backup` | Review eligible active and archived keys. |
 | `sskeys box restore` | Recover from the current account's encrypted vault. |
@@ -117,7 +129,7 @@ On a later run use **O → 6** or start a Box action and unlock once in an inter
 
 **Lost device or reinstall.** Another installation cannot use your token on its own. Choose replacement and approve the new device from the one-time link. Approval ends the old device's sessions. Keep the new terminal open to collect the rotated token. If interrupted, rotate in Box Security and sign in again. For a lost token, revoke it and create a new one. Never copy the device signing file to another computer.
 
-**Access levels.** Backup permits listing and uploading. Restore permits listing and reading private copies. Full access permits both. A migration needs restore or full access on the source and full access on the destination for readback. The new connection is temporary.
+**Access levels.** Public keys only permits choosing public keys and registering server destinations with **A**. A server with this scope cannot open vault copies or view other destinations. Metadata permits reading the public inventory. Backup permits listing and uploading. Restore permits listing and reading private copies. Full access permits both. A migration needs restore or full access on the source and full access on the destination for readback. The new connection is temporary.
 
 For example, when two devices change the port of the same server, **X** shows both versions. Choose **3** for details and **4** to leave both alone. A newer change made after preview requires another comparison. The original `sskeys sync` still rebuilds local aliases.
 
@@ -219,7 +231,7 @@ Checks expire after seven days. Startup refresh is opt-in. It has a four-second 
 
 Run `sskeys server`. Choose an alias such as `staging`, enter the IP or DNS name, SSH user, port and optional jump host alias. Enter a passphrase to protect the new Ed25519 private key. Empty passphrases require confirmation.
 
-Have an authorized administrator append the **public** line printed by sskeys to the target user's `~/.ssh/authorized_keys`. Keep existing access until the new login works. At first contact compare the host fingerprint against the server console or administrator before allowing a hashed entry in `~/.ssh/known_hosts`. Connect with `ssh staging` after verification. A verification through a jump host requires a managed server alias for each hop.
+Use **A** on the server or have an administrator append the **public** line printed by sskeys to the target user's `~/.ssh/authorized_keys`. Keep existing access until the new login works. At first contact compare the host fingerprint against the server console or administrator before allowing a hashed entry in `~/.ssh/known_hosts`. Connect with `ssh staging` after verification. A verification through a jump host requires a managed server alias for each hop.
 
 For a preconfigured VPS, use `sskeys import`. Pick a private key file or use the hidden paste in a native terminal and type `END` on its own line. Enter its passphrase if prompted. OpenSSH and compatible PEM files can contain Ed25519, two-prime RSA (2048–8192 bits), or NIST P-256, P-384 or P-521 ECDSA. Encrypted PKCS#8 files are unsupported. The import keeps the original in place and saves a managed OpenSSH copy only after authentication succeeds and you approve. A duplicate fingerprint, even in the archive, prevents a second import.
 
@@ -314,4 +326,4 @@ go build -trimpath -o sskeys .
 
 On Windows, build with `go build -trimpath -o sskeys.exe .`. Run `sskeys --help` for the full command list and `sskeys licenses` for the [dependencies' licenses](THIRD_PARTY_LICENSE.txt).
 
-In the standalone repository, a push of a version tag such as `v1.0.0` triggers [the release workflow](.github/workflows/release.yml). It checks the CLI on three runner platforms and builds six binaries plus both Windows installers. The release includes all eight SHA-256 entries in `checksums.txt`. For a local Windows build, place both native executables in `dist` and run `./packaging/windows/Build-Installers.ps1 -Tag v2.4.0 -Directory dist -FetchCompiler` from a development shell. Use `-Compiler PATH` for an existing Inno Setup compiler. The launcher and update URLs assume a public `50UM3N/sskeys` repository.
+In the standalone repository, a push of a version tag such as `v1.0.0` triggers [the release workflow](.github/workflows/release.yml). It checks the CLI on three runner platforms and builds six binaries plus both Windows installers. The release includes all eight SHA-256 entries in `checksums.txt`. For a local Windows build, place both native executables in `dist` and run `./packaging/windows/Build-Installers.ps1 -Tag v2.5.0 -Directory dist -FetchCompiler` from a development shell. Use `-Compiler PATH` for an existing Inno Setup compiler. The launcher and update URLs assume a public `50UM3N/sskeys` repository.

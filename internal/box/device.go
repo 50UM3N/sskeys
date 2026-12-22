@@ -203,7 +203,7 @@ func (c *Client) startSession(req exchangeRequest, reply exchangeReply) error {
 		token = reply.ReplacementToken
 	}
 	switch reply.Scope {
-	case "metadata":
+	case "metadata", "public":
 		if reply.Wrap != nil {
 			return errResponse
 		}
@@ -250,9 +250,25 @@ func (c *Client) authorize(operation string) error {
 		c.forget()
 		return ErrUnauthorized
 	}
-	if c.Scope != "full" && (operation == "read" && c.Scope != "restore" ||
-		(operation == "save" || operation == "report") && c.Scope != "backup") {
-		return ErrScope
+	switch operation {
+	case "session":
+		return nil
+	case "publicKeys", "authorize":
+		if c.Scope == "public" || c.Scope == "full" {
+			return nil
+		}
+	case "list":
+		if c.Scope == "metadata" || c.Scope == "full" || c.Scope == "backup" || c.Scope == "restore" {
+			return nil
+		}
+	case "read":
+		if c.Scope == "restore" || c.Scope == "full" {
+			return nil
+		}
+	case "save", "report":
+		if c.Scope == "backup" || c.Scope == "full" {
+			return nil
+		}
 	}
-	return nil
+	return ErrScope
 }

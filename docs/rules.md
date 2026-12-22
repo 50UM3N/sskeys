@@ -22,3 +22,5 @@
 - Exercise external key groups, empty paths, unresolved hosts, file-specific approval and local-only selection against a synthetic home. Confirm no inspection of external keys before consent.
 - Simulate VPN and LAN routes, existing tunnels, incomplete inspection, certificate errors and overlapping addresses on supported platforms. Check both the preflight and exit ownership.
 - Build and verify both Windows setup assets alongside all six portable binaries. Check user PATH ownership, version monotonicity, manual and automatic checks, skipped updates, rejected digests, cancellation and installer launch with disposable fixtures.
+
+- Use only disposable homes for server authorization. Exercise approval, cancellation, restricted duplicates, unknown lines, unsafe files and a concurrent edit. Check exact preservation of unrelated bytes. Verify public-only sessions cannot obtain vault material or inventory, and that registration needs separate consent and leaves login unverified.

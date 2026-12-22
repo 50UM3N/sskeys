@@ -203,6 +203,9 @@ func (a *app) boxAction(action string) (result error) {
 		return err
 	}
 	defer func() { a.dropEndedSession(result) }()
+	if a.client.Scope == "public" {
+		return fmt.Errorf("%w. Use A to authorize this server with a public key", box.ErrScope)
+	}
 	if action == "list" || (action == "sync" && a.client.Scope == "metadata") {
 		return a.boxInventory()
 	}
@@ -239,7 +242,9 @@ func (a *app) boxInventory() error {
 	}
 	heading("Box / Inventory")
 	for _, row := range rows {
-		field(row.Alias, fromBox(row).target()+"   "+row.Status)
+		record := fromBox(row)
+		field(row.Alias, record.target()+"   "+row.Status)
+		printLinked(record)
 	}
 	fmt.Printf("  %d public records. No transfers.\n", len(rows))
 	return nil
@@ -270,7 +275,11 @@ func (a *app) boxMenu() error {
 		if s, _ := a.boxSettings(); s.IP != "" && !s.Offline {
 			field("Manage", "https://"+s.endpoint()+"/security")
 		}
-		groups := []commandGroup{{"Connection", connectionItems[:6]}, {"Vault", a.available(connectionItems[6:11])}, {"Session", connectionItems[11:]}}
+		groups := []commandGroup{{"Connection", connectionItems[:6]}}
+		if vault := a.available(connectionItems[6:11]); len(vault) > 0 {
+			groups = append(groups, commandGroup{"Vault", vault})
+		}
+		groups = append(groups, commandGroup{"Session", connectionItems[11:]})
 		choice, err := a.menuChoice(groups, false)
 		if err != nil {
 			return err

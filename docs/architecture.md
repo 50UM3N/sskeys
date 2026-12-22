@@ -11,6 +11,10 @@ flowchart TD
     Discover --> Keys
     Menu --> Preferences[preferences.go]
     Preferences --> Keys
+    Menu --> Authorize[authorize.go]
+    Authorize -->|Public key and optional registration| Client
+    Authorize --> Server[internal/authorized]
+    Server --> Files
     Menu --> Manage[manage.go]
     Manage --> Keys
     Menu --> Setup[destinations.go and import.go]
@@ -54,6 +58,8 @@ flowchart TD
 The Go module builds a single executable. The program resolves its home directory with `os.UserHomeDir`. The shell and PowerShell launchers use `SSKEYS_VERSION` to select a release. No daemon, listener, database or background updater is required.
 
 `internal/release` compares numeric version components. Discovery and session refresh use only the chosen Box. `internal/box/compatibility.go` validates the advertised API, the server's accepted CLI range and every required route. Migration checks both origins separately. GitHub requests come from explicit checks or the opted-in Windows installer update flow.
+
+`sskeys authorize` manages the current account's incoming SSH access. `authorize.go` handles source selection, fingerprint review and independent confirmation of optional destination registration. `internal/box/public.go` validates the public picker and binds registration to a fingerprint and revision. `internal/authorized` parses existing lines and checks the directory, file identity and original bytes again before replacing the file under the application lock. Pasting, listing and removing entries work offline.
 
 For `sskeys server`, the program collects and validates login settings, locks the local state, re-reads it and generates a new Ed25519 pair with the Go standard library. The [SSH package](https://pkg.go.dev/golang.org/x/crypto/ssh) produces OpenSSH files. The program saves the metadata and renders the active aliases. See [file semantics](design.md).
 

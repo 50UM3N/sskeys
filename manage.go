@@ -95,6 +95,20 @@ func (a *app) newKey(purpose string) error {
 	return a.setup(k, !a.tty)
 }
 
+// sshPort asks for a valid TCP port during setup or registration.
+func (a *app) sshPort(current int) (int, error) {
+	var port int
+	_, err := a.checked("SSH port", strconv.Itoa(current), func(value string) error {
+		number, err := strconv.Atoi(value)
+		if err != nil {
+			return errors.New("enter a numeric port from 1 to 65535")
+		}
+		port = number
+		return sshconfig.CheckPort(port)
+	})
+	return port, err
+}
+
 // serverDetails shares prompts between creation and editing. A single
 // dash clears a saved jump alias without changing the other fields.
 func (a *app) serverDetails(k *record) error {
@@ -107,14 +121,7 @@ func (a *app) serverDetails(k *record) error {
 	if err != nil {
 		return err
 	}
-	_, err = a.checked("SSH port", strconv.Itoa(k.Port), func(value string) error {
-		port, err := strconv.Atoi(value)
-		if err != nil {
-			return errors.New("enter a numeric port from 1 to 65535")
-		}
-		k.Port = port
-		return sshconfig.CheckPort(port)
-	})
+	k.Port, err = a.sshPort(k.Port)
 	if err != nil {
 		return err
 	}

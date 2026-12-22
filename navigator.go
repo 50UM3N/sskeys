@@ -20,6 +20,9 @@ func (a *app) homeGroups(local bool) []commandGroup {
 	groups := []commandGroup{{title: "SSH keys"}, {title: "Tools"}}
 	for _, row := range actions {
 		for col, action := range row {
+			if action.key == "" {
+				continue
+			}
 			if a.managedInstall && action.command == "install" {
 				action.title = "Update settings"
 			}
@@ -48,6 +51,10 @@ func (a *app) available(items []menuAction) []menuAction {
 	allowed := make([]menuAction, 0, len(items))
 	for _, item := range items {
 		switch strings.TrimPrefix(item.command, "box ") {
+		case "list":
+			if a.client.Scope == "public" {
+				continue
+			}
 		case "sync":
 			continue
 		case "migrate", "restore":

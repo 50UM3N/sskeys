@@ -265,6 +265,28 @@ func (a *app) planTransfer(db inventory, rows []box.Key, mode string, only map[s
 	return steps, nil
 }
 
+// A standalone identity still has an alias but no destination. Compare
+// actual targets so even a first or last server gets an explicit warning.
+func warnDestinationChanges(choice, location string, before, after record) {
+	for _, current := range before.targets() {
+		if current.Purpose == "local" {
+			continue
+		}
+		next := after.at(current.Alias)
+		var action string
+		switch {
+		case next.Purpose == "" || next.Purpose == "local":
+			action = "removes"
+		case next.destination() != current.destination():
+			action = "replaces the settings for"
+		default:
+			continue
+		}
+		message := fmt.Sprintf("Keep %s %s the %s destination %s.", choice, action, location, current.Alias)
+		field("Warning", paint(caution, message))
+	}
+}
+
 // resolve shows both versions before any mutation. A blank answer always
 // leaves the item alone. The later summary confirms the whole operation.
 func (a *app) resolve(s syncStep, left, right string) (string, error) {
@@ -287,6 +309,13 @@ func (a *app) resolve(s syncStep, left, right string) (string, error) {
 	}
 	allowLocal := left == "Source" || a.client.Scope != "restore"
 	allowBox := left == "Source" || (a.client.Scope != "backup" && s.remote.HasVault)
+	if allowLocal {
+		warnDestinationChanges(left, "Box", remote, s.local)
+	}
+	// During migration Keep Destination skips a copy and leaves both sides intact.
+	if allowBox && left != "Source" {
+		warnDestinationChanges(right, "local", s.local, remote)
+	}
 	for {
 		if allowLocal {
 			fmt.Printf("  1  Keep %s  ", left)

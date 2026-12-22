@@ -20,7 +20,7 @@ import (
 	"golang.org/x/term"
 )
 
-var version = "v2.4.0-dev"
+var version = "v2.5.0-dev"
 
 //go:embed THIRD_PARTY_LICENSE.txt
 var goLicense string
@@ -71,6 +71,7 @@ Box
   box offline      Stay local until the next explicit connection
 
 Manage
+  authorize [box|paste|list|remove]  Manage this user's authorized_keys
   edit ALIAS       Assign a local key or edit a destination
   link ALIAS [DIR] Set a matching checkout's origin after confirmation
   default ALIAS    Use an account for github.com (--none to reset)
@@ -217,6 +218,9 @@ func (a *app) run(args []string) error {
 	}
 	if cmd == "vpn" && len(args) <= 1 && !local {
 		return a.vpnAction(strings.Join(args, ""))
+	}
+	if cmd == "authorize" && len(args) <= 1 {
+		return a.authorizeServer(strings.Join(args, ""))
 	}
 	if cmd == "box" && len(args) == 2 && args[1] == "--select" && !a.localOnly {
 		switch args[0] {

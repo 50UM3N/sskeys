@@ -235,6 +235,8 @@ func (a *app) diagnostics() error {
 		field("Vault", "Locked   Sign in to continue")
 	} else if a.client.Scope == "metadata" {
 		field("Vault", "Metadata only")
+	} else if a.client.Scope == "public" {
+		field("Vault", "No access   A  Authorize this server")
 	} else {
 		field("Vault", paint(good, "Unlocked")+"   "+a.client.Scope)
 	}

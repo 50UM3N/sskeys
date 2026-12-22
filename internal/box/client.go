@@ -39,14 +39,16 @@ var (
 // The catalog may offer new operations. Only these exact method and path
 // pairs can receive credentials or encrypted records from this client.
 var supported = map[string]string{
-	"challenge": "POST /api/sskeys/challenge",
-	"exchange":  "POST /api/sskeys/exchange",
-	"session":   "GET /api/sskeys/session",
-	"logout":    "POST /api/sskeys/logout",
-	"list":      "GET /api/sskeys/keys",
-	"save":      "PUT /api/sskeys/keys",
-	"read":      "GET /api/sskeys/keys/{id}",
-	"report":    "POST /api/sskeys/keys/{id}/verification",
+	"challenge":  "POST /api/sskeys/challenge",
+	"exchange":   "POST /api/sskeys/exchange",
+	"session":    "GET /api/sskeys/session",
+	"logout":     "POST /api/sskeys/logout",
+	"list":       "GET /api/sskeys/keys",
+	"save":       "PUT /api/sskeys/keys",
+	"read":       "GET /api/sskeys/keys/{id}",
+	"report":     "POST /api/sskeys/keys/{id}/verification",
+	"publicKeys": "GET /api/sskeys/public-keys",
+	"authorize":  "POST /api/sskeys/keys/{id}/destinations",
 }
 
 // Client keeps credentials in memory. The CLI calls its methods serially
@@ -194,7 +196,7 @@ func (c *Client) request(ctx context.Context, name, id string, body, result any)
 		}
 	}
 	method, path, ok := strings.Cut(operation, " ")
-	if !ok || (name == "read" || name == "report") && !uuid.MatchString(id) {
+	if !ok || strings.Contains(path, "{id}") && !uuid.MatchString(id) {
 		return errResponse
 	}
 	var input io.Reader
@@ -241,7 +243,7 @@ func (c *Client) request(ctx context.Context, name, id string, body, result any)
 	}
 	limit := int64(16 << 10)
 	switch name {
-	case "list":
+	case "list", "publicKeys":
 		limit = 8 << 20
 	case "read":
 		limit = 96 << 10
@@ -283,6 +285,9 @@ func (c *Client) responseError(name string, code int) error {
 		if name == "exchange" {
 			return errors.New("device challenge or approval changed, check Box Security and sign in again")
 		}
+		if name == "authorize" {
+			return fmt.Errorf("%w. Check for a duplicate alias or login and the 65 destination limit", ErrConflict)
+		}
 		return ErrConflict
 	case http.StatusTooManyRequests, http.StatusLocked:
 		return errors.New("Box temporarily limited access, wait before trying again")
@@ -300,5 +305,8 @@ func (c *Client) responseError(name string, code int) error {
 
 // Report transmits a closed outcome code, never remote text or credentials.
 func (c *Client) Report(ctx context.Context, id string, version int, fingerprint, alias, status string, checked time.Time) error {
+	if alias == "" {
+		return errResponse
+	}
 	return c.request(ctx, "report", id, map[string]any{"version": version, "fingerprint": fingerprint, "destinationAlias": alias, "status": status, "checkedAt": checked.UTC().Truncate(time.Millisecond)}, nil)
 }

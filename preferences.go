@@ -110,8 +110,8 @@ func (a *app) identityPreferences() error {
 		field("Link", describe(t))
 		fmt.Println("  Verify the new alias with V. Use P or X to review sending it to Box.")
 	case "3", "remove":
-		if len(k.Destinations) == 0 {
-			return errors.New("use Archive for the only destination")
+		if k.Purpose == "local" {
+			return errors.New("this key has no destinations")
 		}
 		remove, err := a.ask("Alias to detach", "")
 		if err != nil || remove == "" {
@@ -131,8 +131,13 @@ func (a *app) identityPreferences() error {
 				remaining = append(remaining, t.destination())
 			}
 		}
-		k.setPrimary(remaining[0])
-		k.Destinations = remaining[1:]
+		if len(remaining) == 0 {
+			k.setPrimary(destination{Alias: k.Alias, Purpose: "local"})
+			fmt.Println("  This keeps the key and its alias without a destination.")
+		} else {
+			k.setPrimary(remaining[0])
+			k.Destinations = remaining[1:]
+		}
 		k.Default, k.DefaultAlias, k.Fallback = false, "", false
 		fmt.Println("  This clears any defaults on this key. Remote access stays unchanged.")
 	case "4", "manage":

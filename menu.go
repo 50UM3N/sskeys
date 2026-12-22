@@ -26,6 +26,7 @@ var actions = [][2]menuAction{
 	{{"V", "checks", "Verify access"}, {"D", "doctor", "SSH diagnostics"}},
 	{{"E", "export", "Export public JSON"}, {"?", "help", "Command guide"}},
 	{{"B", "backup", "Encrypt local backup"}, {"0", "quit", "Quit"}},
+	{{"A", "authorize", "Authorize this server"}, {}},
 }
 
 var boxActions = [][2]menuAction{
@@ -109,7 +110,7 @@ func (a *app) menu(local bool) error {
 			}
 		case "status":
 			err = a.status(local)
-		case "checks", "doctor", "vpn", "list", "sync", "install", "check-update", "help", "discover", "preferences":
+		case "checks", "doctor", "vpn", "list", "sync", "install", "check-update", "help", "discover", "preferences", "authorize":
 			err = a.run([]string{cmd})
 			if cmd == "vpn" && !local && !a.localOnly {
 				a.refreshBox(true)

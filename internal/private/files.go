@@ -2,11 +2,28 @@
 package private
 
 import (
+	"crypto/rand"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 )
+
+// Stage writes a private sibling via the caller's pinned directory. The
+// caller compares the original file again before committing and cleans up
+// the returned name if the commit fails.
+func Stage(dir *os.Root, data []byte) (string, error) {
+	name := ".sskeys-" + rand.Text()
+	f, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", err
+	}
+	if err := save(f, data); err != nil {
+		dir.Remove(name)
+		return "", err
+	}
+	return name, nil
+}
 
 // Dir prepares a directory owned exclusively by this application.
 func Dir(path string) error {

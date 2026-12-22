@@ -30,7 +30,7 @@ func (a *app) createMenu(kind string) error {
 			{"3", "restore", "Restore from Box"},
 			{"4", "local", "Local key only"},
 		}
-		if a.localOnly || a.client != nil && (a.client.Scope == "backup" || a.client.Scope == "metadata") {
+		if a.localOnly || a.client != nil && a.client.Scope != "full" && a.client.Scope != "restore" {
 			items = append(items[:2], items[3:]...)
 		}
 	}
